@@ -1,0 +1,10 @@
+/target/
+savedata/
+*.pxo
+*.sf2
+*.flac
+*.wav
+*.mid
+*.ppm
+*.png
+MusicWorld.txt

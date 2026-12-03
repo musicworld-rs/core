@@ -1,0 +1,40 @@
+# Music World (`musicworld-rs`)
+
+Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, ~2009 LG Cookie / Cookie Fresh GS290).
+
+> **Bring Your Own Files:** This repository contains **zero copyrighted assets**. To play, supply your own raw compressed `MusicWorld.pxo` (directly off an LG GS290) or `uncompressed.pxo`, and optionally a General MIDI SoundFont (e.g. `LG GS290 Soundfont.sf2`) for authentic MIDI synthesis.
+
+## Architecture
+
+- **`crates/mw-pxo`**: Pure-Rust `PXO4` / LG PXE binary parser and **built-in 8 KB paged LZ77 decompressor** (byte-for-byte verified against `uncompressed.pxo`). Extracts all sprites (1/2/4/8-bpp palettized bitmaps, exact transparency keys, signed anchor hotspots, RGB565 brightness curves), all 15 embedded MIDIs, all 7 embedded WAV SFX, song BPM/duration metadata, and all 30 beatmaps (10 songs × Easy/Normal/Hard).
+- **`crates/mw-core`**: Pure-Rust game engine and `240×400` RGB565 software renderer (zero OS dependencies — ready for native desktop and future WebAssembly targets). Uses sample-accurate audio timing so note charts stay locked to the music regardless of host frame rate.
+- **`crates/mw-app`**: Cross-platform desktop frontend built with `winit`, `softbuffer`, `cpal`, `rustysynth` (pure-Rust `.sf2` MIDI synthesis), and `hound` (in-memory WAV SFX).
+
+## Running
+
+```bash
+cargo run --release -p mw-app -- --pxo path/to/MusicWorld.pxo --sf2 path/to/soundfont.sf2
+```
+
+Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo` are auto-detected and loaded seamlessly. Save data is persisted in binary-compatible `savedata/MusicWorld.txt` (4,096 bytes).
+
+### Controls
+- **Left Mouse Click / Drag**: Touchscreen input (tap, 3-hit consecutive tap, 16-direction drag, vinyl bonus scratch, menus)
+- **`A` / `S` / `D` / `F` / `G`**: 5-lane keyboard controls in **DJ Mode** (in addition to clicking/tapping the lanes)
+- **`1` / `2` / `3` / `4`**: Window scale (`240×400` up to `960×1600`)
+- **`+` / `-`** (or **Up / Down**): Volume (`0–7`)
+- **`P` / `Space`**: Pause / Resume during gameplay
+- **`Esc`**: Pause (in-game) or Exit
+
+## Implemented Features
+- [x] `PXO4` loader + built-in 8 KB paged decompressor for raw compressed `MusicWorld.pxo` (100% byte-for-byte SHA-256 verified)
+- [x] Exact Com2uS sprite/palette/transparency decoder, 15 MIDI & 7 WAV extractor
+- [x] Exact 30-chart beatmap parser (`0x0C663C`, BPM table `0x0C6484`, sync offsets `0x01CA28`)
+- [x] `240×400` RGB565 software renderer with 1:1 brightness fade curve (`0x03994`)
+- [x] Com2uS Splash, animated Title Screen, Main Menu, Game Mode Select, Difficulty Select, Song Select, JukeBox, Settings, High Scores
+- [x] Full Story Mode World Map (4 Islands), 5-page Instructions (`1/5..5/5`), Intro Orchestra Cutscene
+- [x] Complete Note Mechanics: Tap, 3-hit Consecutive Taps, 16-direction Drag Sliders, Bonus Scratch Vinyl Disk, Fever x2, and exact `0x0D7E8` scoring
+- [x] All 4 Boss Battles (Flowercula, Kongga, Space Invader, Prince Shutter) & Crazy Mode
+- [x] 5-lane vertical-scrolling DJ Mode (mouse + `A/S/D/F/G` keyboard support)
+- [x] Binary-compatible `MusicWorld.txt` (4,096-byte) save persistence
+- [ ] WebAssembly (`wasm32`) drag-and-drop web build
