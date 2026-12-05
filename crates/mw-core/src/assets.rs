@@ -369,6 +369,12 @@ pub struct AssetBank {
 
 impl AssetBank {
     pub fn new(pxo: PxoFile) -> Self {
+        // Decode the proportional system font from the user's PXO once, so the
+        // renderer's text calls can use the real glyph masks (no embedded assets).
+        if let Some(family) = crate::renderer::font::FontFamily::from_pxo(&pxo) {
+            crate::renderer::font::install(family);
+        }
+
         let read_tbl = |base: u32, count: usize| -> Vec<u32> {
             (0..count)
                 .filter_map(|i| pxo.read_u32(base + (i as u32) * 4).ok())

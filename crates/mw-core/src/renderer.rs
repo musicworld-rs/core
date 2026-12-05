@@ -4,6 +4,10 @@
 use mw_pxo::sprite::{rgb888_to_rgb565_with_brightness, Sprite};
 use mw_pxo::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
+/// Runtime-extracted proportional system font (see `font.rs`).
+#[path = "font.rs"]
+pub mod font;
+
 #[derive(Debug, Clone, Copy)]
 pub struct ClipRect {
     pub x0: i32,
@@ -526,30 +530,23 @@ impl Renderer {
         }
     }
 
-    /// Minimal built-in 5x7 crisp bitmap font for song labels, sync HUD, and debug overlays.
+    /// Proportional system font (oracle layout `0x2E4A`, glyphs `0x1F3C`), loaded
+    /// from the user's PXO. The 5x11 face is magnified `scale`x with nearest-neighbour
+    /// blocks; advances follow the oracle's per-mode constant (6px at 1x, 12px at 2x).
     pub fn draw_text(&mut self, x: i32, y: i32, text: &str, color: u16, scale: i32) {
-        let mut cx = x;
-        for ch in text.bytes() {
-            let glyph = glyph_5x7(ch);
-            for (row, &bits) in glyph.iter().enumerate() {
-                for col in 0..5 {
-                    if (bits & (1 << (4 - col))) != 0 {
-                        self.fill_rect(
-                            cx + (col as i32) * scale,
-                            y + (row as i32) * scale,
-                            scale,
-                            scale,
-                            color,
-                        );
-                    }
-                }
-            }
-            cx += 6 * scale;
-        }
+        self.draw_text_impl(x, y, text, color, scale, false);
     }
 
     pub fn draw_text_centered(&mut self, cx: i32, y: i32, text: &str, color: u16, scale: i32) {
-        let w = (text.len() as i32) * 6 * scale - scale;
+        let s = scale.max(1);
+        let adv = {
+            let guard = font::lock();
+            guard
+                .as_ref()
+                .map(|f| f.face(font::FontSize::Large).advance)
+                .unwrap_or(6)
+        };
+        let w = (text.len() as i32) * adv * s;
         self.draw_text(cx - w / 2, y, text, color, scale);
     }
 
@@ -562,10 +559,96 @@ impl Renderer {
         outline: u16,
         scale: i32,
     ) {
+        // Outlined labels use the oracle's smoothed (anti-aliased) stroke edges.
         for (ox, oy) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-            self.draw_text_centered(cx + ox, y + oy, text, outline, scale);
+            self.draw_text_centered_smooth(cx + ox, y + oy, text, outline, scale);
         }
-        self.draw_text_centered(cx, y, text, fg, scale);
+        self.draw_text_centered_smooth(cx, y, text, fg, scale);
+    }
+
+    fn draw_text_centered_smooth(&mut self, cx: i32, y: i32, text: &str, color: u16, scale: i32) {
+        let s = scale.max(1);
+        let adv = {
+            let guard = font::lock();
+            guard
+                .as_ref()
+                .map(|f| f.face(font::FontSize::Large).advance)
+                .unwrap_or(6)
+        };
+        let w = (text.len() as i32) * adv * s;
+        self.draw_text_impl(cx - w / 2, y, text, color, scale, true);
+    }
+
+    fn draw_text_impl(&mut self, x: i32, y: i32, text: &str, color: u16, scale: i32, smooth: bool) {
+        let guard = font::lock();
+        let Some(fam) = guard.as_ref() else {
+            return;
+        };
+        let face = fam.face(font::FontSize::Large);
+        let s = scale.max(1);
+        let mut cx = x;
+        for ch in text.bytes() {
+            self.draw_glyph(face, ch, cx, y, s, color, smooth);
+            cx += face.advance * s;
+        }
+    }
+
+    /// Alpha-blend `src` over the framebuffer pixel at `(x, y)` with 8-bit coverage.
+    #[inline]
+    fn blend_pixel_aa(&mut self, x: i32, y: i32, src: u16, a: u8) {
+        if x < self.clip.x0 || x >= self.clip.x1 || y < self.clip.y0 || y >= self.clip.y1 {
+            return;
+        }
+        let di = (y as usize) * SCREEN_WIDTH + (x as usize);
+        if a == 255 {
+            self.fb[di] = src;
+            return;
+        }
+        let dst = self.fb[di];
+        let af = a as u32;
+        let inv = 255 - af;
+        let sr = ((src >> 11) & 0x1F) as u32;
+        let sg = ((src >> 5) & 0x3F) as u32;
+        let sb = (src & 0x1F) as u32;
+        let dr = ((dst >> 11) & 0x1F) as u32;
+        let dg = ((dst >> 5) & 0x3F) as u32;
+        let db = (dst & 0x1F) as u32;
+        let r = (sr * af + dr * inv) / 255;
+        let g = (sg * af + dg * inv) / 255;
+        let b = (sb * af + db * inv) / 255;
+        self.fb[di] = ((r << 11) | (g << 5) | b) as u16;
+    }
+
+    /// Render one glyph: solid ink plus (when `smooth`) half-coverage convex corners,
+    /// blended over the background to reproduce the oracle's anti-aliased edges.
+    fn draw_glyph(
+        &mut self,
+        face: &font::FontFace,
+        ch: u8,
+        x: i32,
+        y: i32,
+        s: i32,
+        color: u16,
+        smooth: bool,
+    ) {
+        let w = face.width as i32;
+        let h = face.height as i32;
+        let (gy0, gy1, gx0, gx1) = if smooth { (-1, h, -1, w) } else { (0, h - 1, 0, w - 1) };
+        for gy in gy0..=gy1 {
+            for gx in gx0..=gx1 {
+                let a = glyph_coverage(face, ch, gx, gy, smooth);
+                if a == 0 {
+                    continue;
+                }
+                let px = x + gx * s;
+                let py = y + gy * s;
+                for dy in 0..s {
+                    for dx in 0..s {
+                        self.blend_pixel_aa(px + dx, py + dy, color, a);
+                    }
+                }
+            }
+        }
     }
 
     /// Convert the internal `240x400` RGB565 framebuffer into `0x00RRGGBB` pixels
@@ -598,56 +681,23 @@ impl Renderer {
     }
 }
 
-fn glyph_5x7(ch: u8) -> [u8; 7] {
-    match ch.to_ascii_uppercase() {
-        b'A' => [0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        b'B' => [0x1E, 0x11, 0x11, 0x1E, 0x11, 0x11, 0x1E],
-        b'C' => [0x0E, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0E],
-        b'D' => [0x1E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x1E],
-        b'E' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x1F],
-        b'F' => [0x1F, 0x10, 0x10, 0x1E, 0x10, 0x10, 0x10],
-        b'G' => [0x0E, 0x11, 0x10, 0x17, 0x11, 0x11, 0x0F],
-        b'H' => [0x11, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11],
-        b'I' => [0x0E, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        b'J' => [0x07, 0x02, 0x02, 0x02, 0x12, 0x12, 0x0C],
-        b'K' => [0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11],
-        b'L' => [0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1F],
-        b'M' => [0x11, 0x1B, 0x15, 0x15, 0x11, 0x11, 0x11],
-        b'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
-        b'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        b'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
-        b'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
-        b'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
-        b'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
-        b'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
-        b'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
-        b'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
-        b'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
-        b'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
-        b'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
-        b'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
-        b'0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
-        b'1' => [0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E],
-        b'2' => [0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F],
-        b'3' => [0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E],
-        b'4' => [0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02],
-        b'5' => [0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E],
-        b'6' => [0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E],
-        b'7' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08],
-        b'8' => [0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E],
-        b'9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C],
-        b'-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
-        b'+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
-        b':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
-        b'!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
-        b'/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
-        b'.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x06, 0x06],
-        b'\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
-        b'(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
-        b')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
-        b'<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
-        b'>' => [0x08, 0x04, 0x02, 0x01, 0x02, 0x04, 0x08],
-        b'%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
-        _ => [0x00; 7],
+/// 8-bit coverage for a glyph sample: solid ink inside the mask; when `smooth`,
+/// half coverage on convex corners (an L-pair of orthogonal ink neighbours) to
+/// reproduce the oracle's anti-aliased stroke edges without closing 1px counters.
+fn glyph_coverage(face: &font::FontFace, ch: u8, gx: i32, gy: i32, smooth: bool) -> u8 {
+    if face.ink(ch, gx, gy) {
+        return 255;
+    }
+    if !smooth {
+        return 0;
+    }
+    let up = face.ink(ch, gx, gy - 1);
+    let down = face.ink(ch, gx, gy + 1);
+    let left = face.ink(ch, gx - 1, gy);
+    let right = face.ink(ch, gx + 1, gy);
+    if (up && left) || (up && right) || (down && left) || (down && right) {
+        128
+    } else {
+        0
     }
 }
