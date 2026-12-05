@@ -4,6 +4,7 @@ members = [
     "crates/mw-pxo",
     "crates/mw-core",
     "crates/mw-app",
+    "crates/mw-web",
 ]
 
 [workspace.package]

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+<title>Music World — Rust WASM</title>
+<style>
+  :root { --pink:#ff4fa3; --purple:#8a4cf0; --navy:#180a4b; }
+  * { box-sizing: border-box; }
+  html,body { margin:0; height:100%; background:radial-gradient(circle at 50% 20%, #2a1268, #0c0620 70%);
+    color:#fff; font-family:"Segoe UI",system-ui,sans-serif; }
+  #wrap { min-height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:14px; padding:16px; }
+  h1 { margin:0; font-size:20px; letter-spacing:1px; color:#ffd9f0; text-shadow:0 2px 0 var(--navy); }
+  #stage { position:relative; line-height:0; border-radius:10px; overflow:hidden;
+    box-shadow:0 0 0 3px #fff, 0 0 28px rgba(138,76,240,.7); }
+  canvas { image-rendering:pixelated; image-rendering:crisp-edges; display:block; touch-action:none;
+    width:480px; height:800px; background:#000; }
+  #drop { border:3px dashed var(--pink); border-radius:14px; padding:34px 28px; max-width:520px; text-align:center;
+    background:rgba(138,76,240,.12); cursor:pointer; transition:background .15s; }
+  #drop.hover { background:rgba(255,79,163,.25); }
+  #drop p { margin:8px 0; line-height:1.5; }
+  #drop .big { font-size:18px; font-weight:600; color:#ffd9f0; }
+  #drop small { color:#c9b8ff; }
+  #bar { display:flex; gap:8px; flex-wrap:wrap; align-items:center; justify-content:center; }
+  button { background:var(--purple); color:#fff; border:2px solid #fff; border-radius:20px; padding:6px 14px;
+    font-size:13px; cursor:pointer; font-weight:600; }
+  button:hover { background:var(--pink); }
+  #status { font-size:12px; color:#c9b8ff; min-height:16px; text-align:center; }
+  .hidden { display:none !important; }
+  kbd { background:#2a1268; border:1px solid #6a4cc0; border-radius:4px; padding:1px 5px; font-size:11px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <h1>MUSIC WORLD <span style="color:#c9b8ff;font-weight:400">· Rust WASM</span></h1>
+
+  <div id="drop">
+    <p class="big">Drop your <code>MusicWorld.pxo</code> here</p>
+    <p>or click to choose a file. Optionally drop a <code>.sf2</code> soundfont too for authentic MIDI music.</p>
+    <p><small>Bring your own files — no copyrighted assets are bundled. Compressed or uncompressed PXO both work.</small></p>
+    <input id="file" type="file" accept=".pxo,.sf2" multiple class="hidden" />
+  </div>
+
+  <div id="stage" class="hidden"><canvas id="cv" width="240" height="400"></canvas></div>
+
+  <div id="bar" class="hidden">
+    <button id="pause">Pause</button>
+    <button id="voldown">Vol −</button>
+    <button id="volup">Vol +</button>
+    <button id="unlock">Unlock all</button>
+    <button id="scale">Scale: 2×</button>
+    <button id="reset">Reset save</button>
+  </div>
+
+  <div id="status"></div>
+  <div id="help" class="hidden" style="font-size:12px;color:#c9b8ff;text-align:center;max-width:520px">
+    Click / drag = touch · <kbd>A</kbd><kbd>S</kbd><kbd>D</kbd><kbd>F</kbd><kbd>G</kbd> = DJ lanes ·
+    <kbd>P</kbd>/<kbd>Space</kbd> = pause · <kbd>+</kbd>/<kbd>−</kbd> = volume · <kbd>1</kbd>–<kbd>4</kbd> = scale
+  </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

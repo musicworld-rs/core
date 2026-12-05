@@ -37,4 +37,21 @@ Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo`
 - [x] All 4 Boss Battles (Flowercula, Kongga, Space Invader, Prince Shutter) & Crazy Mode
 - [x] 5-lane vertical-scrolling DJ Mode (mouse + `A/S/D/F/G` keyboard support)
 - [x] Binary-compatible `MusicWorld.txt` (4,096-byte) save persistence
-- [ ] WebAssembly (`wasm32`) drag-and-drop web build
+- [x] WebAssembly (`wasm32`) drag-and-drop web build (`crates/mw-web`)
+
+## Web (WASM) build
+
+`crates/mw-web` is a browser frontend: canvas rendering + WebAudio (rustysynth MIDI via a
+chunked lookahead scheduler, hound WAV SFX). Bring your own `MusicWorld.pxo` (and optional
+`.sf2`) by drag-and-drop; saves persist to `localStorage`.
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.100
+crates/mw-web/build.bat            # cargo build + wasm-bindgen -> crates/mw-web/pkg
+cd crates/mw-web && python -m http.server 8765
+# open http://127.0.0.1:8765 and drop your .pxo / .sf2
+```
+
+ES modules + wasm require an HTTP server (not `file://`). Controls match the desktop build
+(click/drag = touch, `A/S/D/F/G` = DJ lanes, `P`/`Space` = pause, `+`/`-` = volume, `1`-`4` = scale).

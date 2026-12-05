@@ -1,5 +1,6 @@
 /target/
 savedata/
+crates/mw-web/pkg/
 *.pxo
 *.sf2
 *.flac
