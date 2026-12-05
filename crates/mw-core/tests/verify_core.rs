@@ -517,3 +517,219 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
     game.on_touch(TouchAction::Up, 120, 200);
     assert_eq!(game.state, GameState::MainMenu);
 }
+
+#[test]
+fn verify_all_menus_parity_dump() {
+    let Ok(dir) = std::env::var("MW_MENU_PARITY_OUT") else {
+        return;
+    };
+    if !Path::new(DEV_PXO).exists() {
+        return;
+    }
+    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    let mut game = MusicWorldGame::new(pxo).expect("init game");
+    let mut renderer = Renderer::new();
+
+    let save_ppm = |name: &str, fb: &[u16]| {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = Path::new(&dir).join(format!("{name}.ppm"));
+        let mut buf = Vec::with_capacity(32 + SCREEN_WIDTH * SCREEN_HEIGHT * 3);
+        buf.extend_from_slice(format!("P6\n{} {}\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT).as_bytes());
+        for &px in fb {
+            let r5 = ((px >> 11) & 0x1F) as u8;
+            let g6 = ((px >> 5) & 0x3F) as u8;
+            let b5 = (px & 0x1F) as u8;
+            buf.push((r5 << 3) | (r5 >> 2));
+            buf.push((g6 << 2) | (g6 >> 4));
+            buf.push((b5 << 3) | (b5 >> 2));
+        }
+        let _ = std::fs::write(path, buf);
+    };
+
+    // 1. Splash LG & Com2uS
+    game.state_frame = 5;
+    game.render(&mut renderer);
+    save_ppm("m01_splash_lg", &renderer.fb);
+    game.state_frame = 25;
+    game.render(&mut renderer);
+    save_ppm("m01b_splash_com2us", &renderer.fb);
+
+    // 2. Title
+    game.enter_state(GameState::Title);
+    for _ in 0..8 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m02_title", &renderer.fb);
+
+    // 3. Main Menu
+    game.enter_state(GameState::MainMenu);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m03_main_menu", &renderer.fb);
+
+    // 4. Story Continue
+    game.enter_state(GameState::StoryContinue);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m04_story_continue", &renderer.fb);
+
+    // 5. Game Mode (locked & unlocked)
+    game.set_unlock_all(false);
+    game.enter_state(GameState::GameMode);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m05_gamemode_locked", &renderer.fb);
+
+    game.set_unlock_all(true);
+    game.render(&mut renderer);
+    save_ppm("m05b_gamemode_unlocked", &renderer.fb);
+
+    // 6. Difficulty (locked Hard vs unlocked)
+    game.set_unlock_all(false);
+    game.play_mode = PlayMode::Story;
+    game.enter_state(GameState::Difficulty);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m06_diff_locked", &renderer.fb);
+
+    game.set_unlock_all(true);
+    game.render(&mut renderer);
+    save_ppm("m06b_diff_unlocked", &renderer.fb);
+
+    // 7. Song Select (FreePlay locked, FreePlay unlocked s0/s2, DJ Mode)
+    game.set_unlock_all(false);
+    game.play_mode = PlayMode::FreePlay;
+    game.selected_diff = Difficulty::Easy;
+    game.selected_song = 0;
+    game.enter_state(GameState::SongSelect);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m07_songselect_locked", &renderer.fb);
+
+    game.set_unlock_all(true);
+    // Match the record the oracle persisted from the Result capture (Good 5, Perfect 40, Combo 45, Max 30)
+    game.save.submit_record(
+        PlayMode::Story,
+        0,
+        0,
+        HighScoreRecord {
+            stat0: 5,
+            stat1: 40,
+            stat2: 45,
+            stat3: 30,
+            high_score: 12345,
+            rank: 1,
+        },
+    );
+    game.render(&mut renderer);
+    save_ppm("m07b_songselect_s1", &renderer.fb);
+
+    game.selected_song = 2;
+    game.render(&mut renderer);
+    save_ppm("m07c_songselect_s3", &renderer.fb);
+
+    game.play_mode = PlayMode::DjMode;
+    game.selected_song = 0;
+    game.enter_state(GameState::SongSelect);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m07d_songselect_dj", &renderer.fb);
+
+    // 8. JukeBox
+    game.enter_state(GameState::JukeBox);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m08_jukebox", &renderer.fb);
+
+    // 9. Settings (Row 1 Vibration, Row 2 Note Sync, Row 3 Sound Sync)
+    game.enter_state(GameState::Settings);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m09_settings_r1", &renderer.fb);
+
+    game.on_touch(TouchAction::Up, 120, 180);
+    game.render(&mut renderer);
+    save_ppm("m09b_settings_r2", &renderer.fb);
+
+    game.on_touch(TouchAction::Up, 120, 260);
+    game.render(&mut renderer);
+    save_ppm("m09c_settings_r3", &renderer.fb);
+
+    // 10. Instructions (All 6 pages!)
+    game.enter_state(GameState::Instructions);
+    for _ in 0..10 { game.step_logic_tick(); }
+    for p in 0..6 {
+        game.render(&mut renderer);
+        save_ppm(&format!("m10_inst_p{}", p + 1), &renderer.fb);
+        if p < 5 {
+            game.on_touch(TouchAction::Up, 222, 54);
+        }
+    }
+
+    // 11. High Scores (Mode, Diff, Viewer)
+    game.enter_state(GameState::HighScoreMode);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m11_hs_mode", &renderer.fb);
+
+    game.enter_state(GameState::HighScoreDiff);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m11b_hs_diff", &renderer.fb);
+
+    game.enter_state(GameState::HighScore);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m11c_hs_view", &renderer.fb);
+
+    // 12. Pause Overlay
+    game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.toggle_pause();
+    game.render(&mut renderer);
+    save_ppm("m12_pause", &renderer.fb);
+
+    // 13. World Map & Boss Siren
+    game.selected_song = 0;
+    game.enter_state(GameState::WorldMap);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m13_world_map", &renderer.fb);
+
+    // 14. Intro Cutscene (Orchestra, Comic 1, Comic 2)
+    game.enter_state(GameState::IntroCutscene);
+    game.state_frame = 12;
+    game.render(&mut renderer);
+    save_ppm("m14_intro_orch", &renderer.fb);
+    game.state_frame = 240; // phase 80 -> Comic 1 (4 panels)
+    game.render(&mut renderer);
+    save_ppm("m14b_intro_comic1", &renderer.fb);
+    game.state_frame = 330; // phase 110 -> Comic 2 (all panels)
+    game.render(&mut renderer);
+    save_ppm("m14c_intro_comic2", &renderer.fb);
+
+    // 15. Result Screen & Game Over
+    game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
+    if let Some(sess) = game.session_mut() {
+        sess.cnt_perfect = 40;
+        sess.cnt_great_good = 5;
+        sess.total_notes_hit = 45;
+        sess.max_combo = 30;
+        sess.score = 12345;
+        sess.finished = true;
+    }
+    game.step_logic_tick(); // transitions to Result (cleared)
+    for _ in 0..45 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m15_result_clear", &renderer.fb);
+
+    game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
+    if let Some(sess) = game.session_mut() {
+        sess.display_hp = 0;
+        sess.target_hp = 0;
+        sess.failed = true;
+    }
+    game.step_logic_tick(); // transitions to Result (failed = Game Over)
+    for _ in 0..15 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("m15b_gameover", &renderer.fb);
+}

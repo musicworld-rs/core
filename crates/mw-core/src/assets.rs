@@ -98,11 +98,20 @@ pub mod addr {
     pub const LABEL_MAIN_MENU: u32 = 0x0167_776C;
 
     // Settings Labels & Slider Bars
+    pub const SETTINGS_LABELS_TABLE: u32 = 0x0168_0548; // 8 ptrs: [0..3] unsel, [4..7] selected white-outline
     pub const LABEL_VOLUME: u32 = 0x0167_BB90;
     pub const LABEL_VIBRATION: u32 = 0x0167_C237;
     pub const LABEL_NOTE_SYNC: u32 = 0x0167_CA4A;
     pub const LABEL_SOUND_SYNC: u32 = 0x0167_D4AE;
+    pub const LABEL_VIBRATION_SEL: u32 = 0x0167_E707;
+    pub const LABEL_NOTE_SYNC_SEL: u32 = 0x0167_EF26;
+    pub const LABEL_SOUND_SYNC_SEL: u32 = 0x0167_F996;
     pub const SETTINGS_BARS_TABLE: u32 = 0x0167_BB74; // 7 ptrs
+
+    // UI Button Text Labels (`UI_TEXT_16 @ 0x0164_6B00`)
+    pub const UI_TEXT_RETRY: u32 = 0x0164_0899;
+    pub const UI_TEXT_EXIT: u32 = 0x0164_0C19;
+    pub const UI_TEXT_NEXT: u32 = 0x0164_0F3F;
 
     // GameMode & Difficulty circles
     pub const CIRCLE_BTN: u32 = 0x0169_4ED8;
@@ -120,6 +129,7 @@ pub mod addr {
     pub const LABEL_EASY: u32 = 0x0163_C080;
     pub const ICON_NORMAL: u32 = 0x0163_E3C3;
     pub const LABEL_NORMAL: u32 = 0x0163_C441;
+    pub const ICON_HARD: u32 = 0x0163_F025; // Sunglasses + Electric Guitar Tuney (`DIFF_ICO_3[2]`)
     pub const LABEL_HARD: u32 = 0x0163_C82B;
 
     // Result & Game Over Banners / Labels / Rank Stamps

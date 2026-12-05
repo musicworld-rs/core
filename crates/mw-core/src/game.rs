@@ -617,8 +617,8 @@ impl MusicWorldGame {
             self.enter_state(GameState::GameMode);
             return;
         }
-        // Continue (120, 175)
-        if (x - 120).abs() <= 90 && (y - 175).abs() <= 20 {
+        // Continue (120, 120)
+        if (x - 120).abs() <= 90 && (y - 120).abs() <= 20 {
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.selected_diff = Difficulty::from_index(self.save.story_continue_diff);
@@ -626,8 +626,8 @@ impl MusicWorldGame {
             self.enter_state(GameState::WorldMap);
             return;
         }
-        // New Game (120, 230)
-        if (x - 120).abs() <= 90 && (y - 230).abs() <= 20 {
+        // New Game (120, 160)
+        if (x - 120).abs() <= 90 && (y - 160).abs() <= 20 {
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.save.reset_story_progress();
@@ -854,7 +854,7 @@ impl MusicWorldGame {
         let locked = self
             .save
             .is_song_locked(self.play_mode, self.selected_diff as usize, self.selected_song);
-        let hit_start = (x - 120).abs() <= 90 && (y - 343).abs() <= 26;
+        let hit_start = (x - 120).abs() <= 90 && (y - 312).abs() <= 26;
         let hit_card = (x - 120).abs() <= 45 && (y - 122).abs() <= 45;
         if !locked && (hit_start || hit_card) {
             self.audio_queue
@@ -933,21 +933,21 @@ impl MusicWorldGame {
             }
             return;
         }
-        // Row 1: Vibration (y = 78..146)
-        if (76..=146).contains(&y) {
+        // Row 1: Vibration (`y = 74..150`)
+        let r1_end = if self.settings_sel_row == 1 { 150 } else { 140 };
+        let r2_start = r1_end + 2;
+        let r2_end = r2_start + if self.settings_sel_row == 2 { 112 } else { 66 };
+        let r3_start = r2_end + 2;
+        let r3_end = r3_start + if self.settings_sel_row == 3 { 112 } else { 66 };
+        if (74..=r1_end).contains(&y) {
             self.settings_sel_row = 1;
-            if x < 120 {
-                self.save.vibration = true;
-            } else {
-                self.save.vibration = false;
-            }
+            self.save.vibration = x < 120;
             self.persist_save();
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             return;
         }
-        // Row 2: Note Sync (y = 148..232, 5 steps across x = 21..217)
-        if (148..=232).contains(&y) {
+        if (r2_start..=r2_end).contains(&y) {
             self.settings_sel_row = 2;
             let idx = (((x - 21).max(0) + 24) / 49).clamp(0, 4) as usize;
             self.save.note_sync_idx = idx;
@@ -956,8 +956,7 @@ impl MusicWorldGame {
                 .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
             return;
         }
-        // Row 3: Sound Sync (y = 234..326, 5 steps across x = 21..217)
-        if (234..=326).contains(&y) {
+        if (r3_start..=r3_end).contains(&y) {
             self.settings_sel_row = 3;
             let idx = (((x - 21).max(0) + 24) / 49).clamp(0, 4) as usize;
             self.save.sound_sync_idx = idx;
@@ -1054,19 +1053,19 @@ impl MusicWorldGame {
             if action != TouchAction::Up {
                 return;
             }
-            // Exact 4-button Pause overlay (`0x17a48`): Resume, Instructions, Settings, Main Menu
-            if (x - 120).abs() <= 90 && (y - 150).abs() <= 18 {
+            // Exact 4-button Pause overlay (`0x17a48`, y = 170, 210, 250, 290)
+            if (x - 120).abs() <= 90 && (y - 170).abs() <= 18 {
                 self.toggle_pause();
-            } else if (x - 120).abs() <= 90 && (y - 190).abs() <= 18 {
+            } else if (x - 120).abs() <= 90 && (y - 210).abs() <= 18 {
                 self.inst_page = 0;
                 self.inst_from_story = false;
                 self.inst_from_pause = true;
                 self.enter_state(GameState::Instructions);
-            } else if (x - 120).abs() <= 90 && (y - 230).abs() <= 18 {
+            } else if (x - 120).abs() <= 90 && (y - 250).abs() <= 18 {
                 self.settings_from_pause = true;
                 self.settings_sel_row = 1;
                 self.enter_state(GameState::Settings);
-            } else if (x - 120).abs() <= 90 && (y - 270).abs() <= 18 {
+            } else if (x - 120).abs() <= 90 && (y - 290).abs() <= 18 {
                 self.audio_queue.push(AudioCommand::StopBgm);
                 self.enter_state(GameState::MainMenu);
             } else if Self::hit_back_btn(x, y) {
@@ -1110,16 +1109,16 @@ impl MusicWorldGame {
             return;
         }
 
-        // Stage Clear bottom buttons (`0x0f64e`): left = Next/SongSelect, right = Retry
-        if y >= 330 {
-            if x >= 120 {
+        // Stage Clear bottom buttons (`0x0f64e`): left = Retry, right = Exit/Next
+        if y >= 350 {
+            if x < 120 {
                 // Retry
                 self.audio_queue
                     .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                 self.start_song(self.play_mode, self.selected_song, self.selected_diff);
                 return;
             }
-            // Next / Song Select
+            // Exit / Next
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.audio_queue.push(AudioCommand::StopBgm);
@@ -1189,26 +1188,36 @@ impl MusicWorldGame {
         }
     }
 
+    /// Exact glossy purple card box (`0xabc8`): 3px white + 3px dark borders, `(148,82,255)` body,
+    /// 8-row light gloss `(198,165,255)` at `y+9..y+17`, plus 22x22 corner sprites (`0x0164029c`).
     fn draw_gloss_card(&mut self, r: &mut Renderer, x0: i32, y0: i32, w: i32, h: i32) {
         let white = r.pack_rgb(255, 255, 255);
-        let purple = r.pack_rgb(138, 76, 240);
-        let card_border = r.pack_rgb(76, 30, 165);
-        let card_gloss = r.pack_rgb(176, 134, 255);
-        r.fill_rect(x0 + 2, y0 + 14, w - 4, h - 28, purple);
-        r.fill_rect(x0 + 14, y0 + 2, w - 28, h - 4, purple);
-        r.fill_rect(x0 + 14, y0 + 3, w - 28, 12, card_gloss);
-        r.fill_rect(x0 + 14, y0 + h - 14, w - 28, 10, card_border);
-        r.fill_rect(x0 + 14, y0, w - 28, 2, white);
-        r.fill_rect(x0 + 14, y0 + h - 2, w - 28, 2, white);
-        r.fill_rect(x0, y0 + 14, 2, h - 28, white);
-        r.fill_rect(x0 + w - 2, y0 + 14, 2, h - 28, white);
+        let dark = r.pack_rgb(99, 41, 206);
+        let body = r.pack_rgb(148, 82, 255);
+        let gloss = r.pack_rgb(198, 165, 255);
+        let c = 22;
+        // Full body fill inside the dark border
+        r.fill_rect(x0 + 6, y0 + 6, w - 12, h - 12, body);
+        // Left / right side borders between corners
+        r.fill_rect(x0, y0 + c, 3, h - 2 * c, white);
+        r.fill_rect(x0 + w - 3, y0 + c, 3, h - 2 * c, white);
+        r.fill_rect(x0 + 3, y0 + c, 3, h - 2 * c, dark);
+        r.fill_rect(x0 + w - 6, y0 + c, 3, h - 2 * c, dark);
+        // Top bands between corners
+        r.fill_rect(x0 + c, y0, w - 2 * c, 3, white);
+        r.fill_rect(x0 + c, y0 + 3, w - 2 * c, 3, dark);
+        r.fill_rect(x0 + c, y0 + 9, w - 2 * c, 8, gloss);
+        // Bottom bands between corners
+        r.fill_rect(x0 + c, y0 + h - 17, w - 2 * c, 8, dark);
+        r.fill_rect(x0 + c, y0 + h - 6, w - 2 * c, 3, dark);
+        r.fill_rect(x0 + c, y0 + h - 3, w - 2 * c, 3, white);
         if let Some(spr) = self.assets.sprite(addr::CARD_CORNER_TOP) {
             r.draw_sprite_flip(spr, x0, y0, 0);
-            r.draw_sprite_flip(spr, x0 + w - 1, y0, 1);
+            r.draw_sprite_flip(spr, x0 + w, y0, 1);
         }
         if let Some(spr) = self.assets.sprite(addr::CARD_CORNER_BOT) {
-            r.draw_sprite_flip(spr, x0, y0 + h - 22, 0);
-            r.draw_sprite_flip(spr, x0 + w - 1, y0 + h - 22, 1);
+            r.draw_sprite_flip(spr, x0, y0 + h - c, 0);
+            r.draw_sprite_flip(spr, x0 + w, y0 + h - c, 1);
         }
     }
 
@@ -1234,9 +1243,9 @@ impl MusicWorldGame {
         for col in 0..6 {
             let tile = addr::TITLE_DOT_TILES[(col + phase) % 3];
             if let Some(spr) = self.assets.sprite(tile) {
-                let x = 6 + (col as i32) * 44;
+                let x = (col as i32) * 44;
                 for row in 0..10 {
-                    r.draw_sprite(spr, x, 5 + (row as i32) * 44);
+                    r.draw_sprite(spr, x, (row as i32) * 44);
                 }
             }
         }
@@ -1245,9 +1254,12 @@ impl MusicWorldGame {
     fn render_title(&mut self, r: &mut Renderer) {
         self.render_disco_dots(r);
         self.draw_vaddr(r, addr::TITLE_LOGO, HALF_W, HALF_H);
-        if ((self.state_frame / 6) & 1) == 0 {
-            self.draw_vaddr(r, addr::TITLE_TOUCH_TO_PLAY, HALF_W, (SCREEN_HEIGHT as i32 * 10) / 11);
-        }
+        self.draw_vaddr(
+            r,
+            addr::TITLE_TOUCH_TO_PLAY,
+            HALF_W,
+            (SCREEN_HEIGHT as i32 * 10) / 11,
+        );
     }
 
     fn render_pink_stage_bg(&mut self, r: &mut Renderer) {
@@ -1284,18 +1296,18 @@ impl MusicWorldGame {
 
     fn render_story_continue(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
-        self.draw_vaddr(r, addr::MENU_HEADER_STORY, 3, 3);
+        self.draw_vaddr(r, addr::MENU_HEADER_MAIN, 3, 3);
         let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
         let pill = addr::MENU_PILL_ANIM[anim_idx];
-        self.draw_vaddr(r, pill, HALF_W, 175);
-        self.draw_vaddr(r, pill, HALF_W, 230);
+        self.draw_vaddr(r, pill, HALF_W, 120);
+        self.draw_vaddr(r, pill, HALF_W, 160);
         if self.anim_step >= 4 {
-            self.draw_vaddr(r, addr::LABEL_CONTINUE, HALF_W, 175);
-            self.draw_vaddr(r, addr::LABEL_NEW_GAME, HALF_W, 230);
+            self.draw_vaddr(r, addr::LABEL_CONTINUE, HALF_W, 120);
+            self.draw_vaddr(r, addr::LABEL_NEW_GAME, HALF_W, 160);
         }
     }
 
-    /// Exact Game Mode (`0x0d`, `0x16ff8`) with authentic FreePlay & Crazy lock padlocks!
+    /// Exact Game Mode (`0x0d`, `0x16ff8`) with authentic FreePlay & Crazy lock padlocks + labels!
     fn render_game_mode(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         self.draw_vaddr(r, addr::MENU_HEADER_GAMEMODE, 3, 3);
@@ -1329,14 +1341,14 @@ impl MusicWorldGame {
                 self.draw_vaddr(r, addr::PADLOCK, cx, cy);
             } else {
                 self.draw_vaddr(r, icon, cx, cy + icon_y_off);
-                if self.anim_step >= 4 {
-                    self.draw_vaddr(r, label, cx, cy + 43);
-                }
+            }
+            if self.anim_step >= 4 {
+                self.draw_vaddr(r, label, cx, cy + 43);
             }
         }
     }
 
-    /// Exact Difficulty (`0x0e`, `0x16856`) with authentic Hard / Crazy per-difficulty lock padlocks!
+    /// Exact Difficulty (`0x0e`, `0x16856`) with authentic Sunglasses+Guitar Hard icon & lock padlocks!
     fn render_difficulty(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         let header = match self.play_mode {
@@ -1355,7 +1367,7 @@ impl MusicWorldGame {
         let items = [
             (60, 140, addr::ICON_EASY, addr::LABEL_EASY, 0usize),
             (180, 140, addr::ICON_NORMAL, addr::LABEL_NORMAL, 1usize),
-            (120, 260, addr::ICON_CRAZY, addr::LABEL_HARD, 2usize),
+            (120, 260, addr::ICON_HARD, addr::LABEL_HARD, 2usize),
         ];
         for (cx, cy, icon, label, d) in items {
             self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
@@ -1363,9 +1375,9 @@ impl MusicWorldGame {
                 self.draw_vaddr(r, addr::PADLOCK, cx, cy);
             } else {
                 self.draw_vaddr(r, icon, cx, cy + icon_y_off);
-                if self.anim_step >= 4 {
-                    self.draw_vaddr(r, label, cx, cy + 43);
-                }
+            }
+            if self.anim_step >= 4 {
+                self.draw_vaddr(r, label, cx, cy + 43);
             }
         }
     }
@@ -1380,8 +1392,8 @@ impl MusicWorldGame {
         let bcyan = r.pack_rgb(8, 255, 255);
 
         self.draw_vaddr(r, addr::MENU_HEADER_INSTRUCTION, 3, 3);
-        let card_purple = r.pack_rgb(79, 34, 198);
-        let card_shadow = r.pack_rgb(45, 16, 130);
+        let card_purple = r.pack_rgb(90, 40, 189);
+        let card_shadow = r.pack_rgb(65, 26, 139);
         r.fill_round_rect(4, 43, 232, 314, 10, card_purple);
         r.fill_rect(10, 354, 220, 3, card_shadow);
         self.draw_vaddr(r, addr::INST_TITLE_BAR, HALF_W, 55);
@@ -1558,7 +1570,7 @@ impl MusicWorldGame {
                     let bidx = ((i as usize) * self.assets.hp_bars_9.len() / 17)
                         .min(self.assets.hp_bars_9.len().saturating_sub(1));
                     let va = self.assets.hp_bars_9.get(bidx).copied().unwrap_or(addr::HP_BAR_SEGMENTS[0]);
-                    self.draw_vaddr(r, va, 53 + i * 8, 157);
+                    self.draw_vaddr(r, va, 53 + i * 8, 166);
                 }
                 let mood_idx = if bars == 0 {
                     1
@@ -1568,7 +1580,7 @@ impl MusicWorldGame {
                     3
                 };
                 if let Some(&mva) = self.assets.hp_demo_bars.get(mood_idx) {
-                    self.draw_vaddr(r, mva, 138, 194);
+                    self.draw_vaddr(r, mva, 152, 194);
                 }
             }
             _ => {
@@ -1580,7 +1592,7 @@ impl MusicWorldGame {
             }
         }
 
-        if self.inst_page + 1 == total_pages {
+        if self.inst_from_story && self.inst_page + 1 == total_pages {
             self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], HALF_W, 378);
             r.draw_text_outlined(HALF_W, 371, "START", white, navy, 2);
         }
@@ -1750,29 +1762,7 @@ impl MusicWorldGame {
         let bob = if ((self.state_frame / 4) & 1) == 0 { 0 } else { -4 };
         self.draw_vaddr(r, addr::CROWD_TUNEY_BACK, tx, ty + bob);
 
-        let navy = r.pack_rgb(24, 10, 75);
-        let white = r.pack_rgb(255, 255, 255);
-        let yellow = r.pack_rgb(255, 235, 80);
-        let cyan = r.pack_rgb(80, 235, 255);
-        r.fill_rect(10, 46, 220, 34, navy);
-        r.draw_rect(10, 46, 220, 34, white);
-        r.draw_text_outlined(24, 56, "<", yellow, navy, 2);
-        r.draw_text_outlined(216, 56, ">", yellow, navy, 2);
-        r.draw_text_centered(
-            HALF_W,
-            51,
-            &format!(
-                "STAGE {:02}{}",
-                song.index + 1,
-                if song.is_boss { " [BOSS]" } else { "" }
-            ),
-            cyan,
-            1,
-        );
-        r.draw_text_centered(HALF_W, 66, SONG_TITLES[song.index], white, 1);
-
-        self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 17, 383);
-        self.draw_vaddr(r, addr::BACK_ARROW, 17, 383);
+        // Exact Story World Map Checkmark START button at bottom-right (`(223, 383)`)
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 223, 383);
         self.draw_vaddr(r, addr::CHECK_ICON, 223, 383);
     }
@@ -1808,8 +1798,8 @@ impl MusicWorldGame {
         self.render_menu_bg_and_back(r);
         let white = r.pack_rgb(255, 255, 255);
         let navy = r.pack_rgb(30, 15, 90);
-        let name_fg = r.pack_rgb(0, 129, 0);
-        let name_sh = r.pack_rgb(0, 51, 0);
+        let name_fg = r.pack_rgb(255, 227, 0);
+        let name_sh = r.pack_rgb(132, 65, 0);
 
         let header = match self.play_mode {
             PlayMode::DjMode => addr::MENU_HEADER_DJ,
@@ -1873,21 +1863,23 @@ impl MusicWorldGame {
         self.draw_vaddr(r, addr::RIGHT_ARROW, 218, 182);
 
         if !locked {
-            self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 343);
-            self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 343);
+            self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 312);
+            self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 312);
         }
     }
 
-    fn draw_right_aligned_digits(&mut self, r: &mut Renderer, value: u32, mut rx: i32, y: i32) {
+    /// Exact menu number renderer (`0x826a`): italic 16x18 white digit font (`SCORE_FONT_30[20..30]`), 12px advance,
+    /// right-aligned. `y` is the top of the 13-row digit band.
+    fn draw_right_aligned_digits(&mut self, r: &mut Renderer, value: u32, right: i32, y: i32) {
         let s = value.to_string();
+        let mut x = right - 4;
         for b in s.bytes().rev() {
             let d = (b - b'0') as usize;
-            let ds = self.assets.score_digits[d];
-            if let Some(spr) = self.assets.sprite(ds) {
-                let w = spr.width as i32;
-                rx -= w;
-                r.draw_sprite(spr, rx + spr.anchor_x as i32, y + spr.anchor_y as i32);
+            let va = self.assets.score_font_30.get(20 + d).copied().unwrap_or(0);
+            if let Some(spr) = self.assets.sprite(va) {
+                r.draw_sprite(spr, x, y - 3);
             }
+            x -= 12;
         }
     }
 
