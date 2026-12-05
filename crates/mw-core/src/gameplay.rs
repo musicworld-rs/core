@@ -2025,29 +2025,81 @@ impl GameplaySession {
         }
     }
 
+    /// Exact `0x0c444` drag staff: bar stubs (`0x0c3d0`), curve arch(es) and direction
+    /// arrow, per-param geometry recovered from the three Thumb switch jump tables
+    /// (`0x0c47a`, `0x0c4fa`, `0x0c650`). Offsets are relative to (target_x, target_y);
+    /// `c2 < 0` marks single-arch params (no second S-curve segment).
     fn render_drag_staff(&self, r: &mut Renderer, assets: &mut AssetBank, s: &ObjSlot, blend: BlendMode) {
         if assets.drag_staff_frames.len() < 4 {
             return;
         }
-        let tx = s.target_x as i32;
-        let ty = s.target_y as i32;
-        let flip = if s.param >= 8 { 1 } else { 0 };
-        let curve_idx = if (s.param & 2) != 0 { 1 } else { 0 };
-        let va = assets.drag_staff_frames[curve_idx];
-        if let Some(spr) = assets.sprite(va) {
-            r.draw_image_ex(spr, tx, ty, flip, blend, false);
-        }
-        // Double-arch S-curve segment for param 4..7 and 12..15 (`0x0c630..0x0c6b2`)
-        if matches!(s.param, 4..=7 | 12..=15) {
-            let dir = if s.param < 8 { 60 } else { -60 };
-            let va2 = assets.drag_staff_frames[1 - curve_idx];
-            if let Some(spr) = assets.sprite(va2) {
-                r.draw_image_ex(spr, tx + dir, ty, flip, blend, false);
+        // `0x0c3d0`: stamp 5 bar sprites (table[2]=horiz, table[3]=vert) stepping ±4px.
+        // kind 0: horiz at (x, y-3) stepping y-4; 1: vert at (x-3, y) stepping x-4;
+        // 2: horiz at (x, y+1) stepping y+4; 3: vert at (x, y) stepping x+4. Flip 0.
+        fn stamp_bars(r: &mut Renderer, assets: &mut AssetBank, x: i32, y: i32, kind: u32, blend: BlendMode) {
+            let (mut bx, mut by) = match kind {
+                0 => (x, y - 3),
+                1 => (x - 3, y),
+                2 => (x, y + 1),
+                _ => (x, y),
+            };
+            let step = if kind >= 2 { 4 } else { -4 };
+            let va = assets.drag_staff_frames[if kind & 1 != 0 { 3 } else { 2 }];
+            if let Some(spr) = assets.sprite(va) {
+                for _ in 0..5 {
+                    r.draw_image_ex(spr, bx, by, 0, blend, false);
+                    if kind & 1 != 0 {
+                        bx += step;
+                    } else {
+                        by += step;
+                    }
+                }
             }
         }
-        if let Some(&arrow_va) = assets.drag_arrow_frames.get(usize::from((s.param & 1) != 0)) {
+        struct Geom {
+            c1: usize, x1: i32, y1: i32, f1: u32,
+            t1: u32, h1x: i32, h1y: i32,
+            t2: u32, h2x: i32, h2y: i32,
+            c2: i32, x2: i32, y2: i32, f2: u32,
+            a: usize, ax: i32, ay: i32, af: u32,
+        }
+        const GEOM: [Geom; 16] = [
+            Geom { c1: 1, x1: 0, y1: 0, f1: 0, t1: 0, h1x: 0, h1y: 0, t2: 3, h2x: 60, h2y: 60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: -15, af: 1 },
+            Geom { c1: 1, x1: 60, y1: -60, f1: 1, t1: 0, h1x: 60, h1y: -60, t2: 1, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
+            Geom { c1: 0, x1: 0, y1: 0, f1: 0, t1: 2, h1x: 0, h1y: 0, t2: 3, h2x: 60, h2y: -60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: 15, af: 0 },
+            Geom { c1: 0, x1: 60, y1: 60, f1: 1, t1: 2, h1x: 60, h1y: 60, t2: 1, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
+            Geom { c1: 1, x1: 0, y1: 0, f1: 0, t1: 0, h1x: 0, h1y: 0, t2: 0, h2x: 119, h2y: 0, c2: 1, x2: 119, y2: 0, f2: 1, a: 1, ax: -1, ay: -15, af: 1 },
+            Geom { c1: 0, x1: 0, y1: 0, f1: 0, t1: 2, h1x: 0, h1y: 0, t2: 2, h2x: 119, h2y: 0, c2: 0, x2: 119, y2: 0, f2: 1, a: 1, ax: -1, ay: 15, af: 0 },
+            Geom { c1: 1, x1: 60, y1: -60, f1: 1, t1: 3, h1x: 120, h1y: -120, t2: 1, h2x: 0, h2y: 0, c2: 0, x2: 60, y2: -61, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
+            Geom { c1: 0, x1: 60, y1: 60, f1: 1, t1: 3, h1x: 120, h1y: 120, t2: 1, h2x: 0, h2y: 0, c2: 1, x2: 60, y2: 61, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
+            Geom { c1: 1, x1: 0, y1: 0, f1: 1, t1: 0, h1x: 0, h1y: 0, t2: 1, h2x: -60, h2y: 60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: -15, af: 1 },
+            Geom { c1: 1, x1: -60, y1: -60, f1: 0, t1: 0, h1x: -60, h1y: -60, t2: 3, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: 15, ay: 0, af: 0 },
+            Geom { c1: 0, x1: 0, y1: 0, f1: 1, t1: 2, h1x: 0, h1y: 0, t2: 1, h2x: -60, h2y: -60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: 15, af: 1 },
+            Geom { c1: 0, x1: -60, y1: 60, f1: 0, t1: 2, h1x: -60, h1y: 60, t2: 3, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: 15, ay: 0, af: 0 },
+            Geom { c1: 1, x1: 0, y1: 0, f1: 1, t1: 0, h1x: 0, h1y: 0, t2: 0, h2x: -119, h2y: 0, c2: 1, x2: -119, y2: 0, f2: 0, a: 1, ax: 1, ay: -15, af: 1 },
+            Geom { c1: 0, x1: 0, y1: 0, f1: 1, t1: 2, h1x: 0, h1y: 0, t2: 2, h2x: -119, h2y: 0, c2: 0, x2: -119, y2: 0, f2: 0, a: 1, ax: 1, ay: 15, af: 1 },
+            Geom { c1: 1, x1: -60, y1: -60, f1: 0, t1: 3, h1x: 0, h1y: 0, t2: 1, h2x: -120, h2y: -120, c2: 0, x2: -60, y2: -61, f2: 1, a: 0, ax: 15, ay: 0, af: 0 },
+            Geom { c1: 0, x1: -60, y1: 60, f1: 0, t1: 3, h1x: 0, h1y: 0, t2: 1, h2x: -120, h2y: 120, c2: 1, x2: -60, y2: 61, f2: 1, a: 0, ax: 15, ay: 0, af: 0 },
+        ];
+        let g = &GEOM[s.param.clamp(0, 15) as usize];
+        let tx = s.target_x as i32;
+        let ty = s.target_y as i32;
+        // Draw order exactly as `0x0c4c0..0x0c6cc`: stub 1, arch 1, stub 2, arch 2, arrow.
+        stamp_bars(r, assets, tx + g.h1x, ty + g.h1y, g.t1, blend);
+        let va = assets.drag_staff_frames[g.c1];
+        if let Some(spr) = assets.sprite(va) {
+            r.draw_image_ex(spr, tx + g.x1, ty + g.y1, g.f1, blend, false);
+        }
+        stamp_bars(r, assets, tx + g.h2x, ty + g.h2y, g.t2, blend);
+        if g.c2 >= 0 {
+            let va2 = assets.drag_staff_frames[g.c2 as usize];
+            if let Some(spr) = assets.sprite(va2) {
+                r.draw_image_ex(spr, tx + g.x2, ty + g.y2, g.f2, blend, false);
+            }
+        }
+        if let Some(&arrow_va) = assets.drag_arrow_frames.get(g.a) {
             if let Some(spr) = assets.sprite(arrow_va) {
-                r.draw_image_ex(spr, tx, ty, flip, blend, false);
+                r.draw_image_ex(spr, tx + g.ax, ty + g.ay, g.af, blend, false);
             }
         }
     }

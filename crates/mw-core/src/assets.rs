@@ -107,11 +107,18 @@ pub mod addr {
     pub const LABEL_NOTE_SYNC_SEL: u32 = 0x0167_EF26;
     pub const LABEL_SOUND_SYNC_SEL: u32 = 0x0167_F996;
     pub const SETTINGS_BARS_TABLE: u32 = 0x0167_BB74; // 7 ptrs
+    // Settings row glossy rounded-rect corner sprites (from `0x14616` selected / `0x13df8` unselected).
+    pub const SET_ROW_SEL_CORNER_TOP: u32 = 0x0167_9A48; // 14x14 white border + (156,48,255) body
+    pub const SET_ROW_SEL_CORNER_BOT: u32 = 0x0167_9A8D; // 14x14
+    pub const SET_ROW_UNSEL_CORNER_TOP: u32 = 0x0167_99C0; // 10x10 (90,40,189) body
+    pub const SET_ROW_UNSEL_CORNER_BOT: u32 = 0x0167_99DE; // 10x10 body + dark bevel
 
     // UI Button Text Labels (`UI_TEXT_16 @ 0x0164_6B00`)
-    pub const UI_TEXT_RETRY: u32 = 0x0164_0899;
-    pub const UI_TEXT_EXIT: u32 = 0x0164_0C19;
-    pub const UI_TEXT_NEXT: u32 = 0x0164_0F3F;
+    pub const UI_TEXT_YES: u32 = 0x0164_0899;
+    pub const UI_TEXT_NO: u32 = 0x0164_0C19;
+    pub const UI_TEXT_RETRY: u32 = 0x0164_0F3F;
+    // Game Over narrow glossy pill (110x38, anchor 55,19) used for YES / NO.
+    pub const GAMEOVER_PILL: u32 = 0x0168_CD93;
 
     // GameMode & Difficulty circles
     pub const CIRCLE_BTN: u32 = 0x0169_4ED8;
