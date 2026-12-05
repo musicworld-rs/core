@@ -1115,16 +1115,16 @@ impl MusicWorldGame {
             return;
         }
 
-        // Stage Clear bottom buttons (`0x0f64e`): left = Retry, right = Exit/Next
+        // Stage Clear bottom buttons: left = Continue (Next/Song Select), right = Restart (Retry)
         if y >= 350 {
-            if x < 120 {
-                // Retry
+            if x >= 120 {
+                // Restart (right)
                 self.audio_queue
                     .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                 self.start_song(self.play_mode, self.selected_song, self.selected_diff);
                 return;
             }
-            // Exit / Next
+            // Continue / Exit / Next (left)
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.audio_queue.push(AudioCommand::StopBgm);
@@ -2298,11 +2298,12 @@ impl MusicWorldGame {
                     r.draw_image_ex(spr, 168, box_y + 236, 0, blend, false);
                 }
             }
-            // Bottom buttons: left = Next / Song Select, right = Retry
-            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 64, 368);
-            self.draw_vaddr(r, addr::LABEL_CONTINUE, 64, 368);
-            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 176, 368);
-            self.draw_vaddr(r, addr::LABEL_RESTART, 176, 368);
+            // Bottom buttons: left = Continue / Song Select, right = Restart.
+            // Narrow glossy pills (as Game Over / START) so the two never overlap.
+            self.draw_vaddr(r, addr::GAMEOVER_PILL, 60, 368);
+            self.draw_vaddr(r, addr::LABEL_CONTINUE, 60, 368);
+            self.draw_vaddr(r, addr::GAMEOVER_PILL, 180, 368);
+            self.draw_vaddr(r, addr::LABEL_RESTART, 180, 368);
         }
     }
 }
