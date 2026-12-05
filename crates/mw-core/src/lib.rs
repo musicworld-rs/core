@@ -2,14 +2,16 @@
 
 pub mod assets;
 pub mod audio;
+pub mod boss;
 pub mod game;
 pub mod gameplay;
 pub mod renderer;
 pub mod save;
 
 pub use audio::AudioCommand;
+pub use boss::{is_boss_song, BossController};
 pub use game::{GameState, MusicWorldGame, TouchAction};
-pub use gameplay::PlayMode;
+pub use gameplay::{GameplaySession, PlayMode, SongGrade, StageResult};
 pub use mw_pxo::{SCREEN_HEIGHT, SCREEN_WIDTH};
-pub use renderer::Renderer;
-pub use save::SaveData;
+pub use renderer::{BlendMode, Renderer};
+pub use save::{HighScoreRecord, SaveData};

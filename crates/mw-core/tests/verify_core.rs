@@ -1,7 +1,12 @@
-use mw_core::gameplay::{calc_original_score, Judgment, NoteKind, PlayMode};
-use mw_core::save::SaveData;
-use mw_core::{GameState, MusicWorldGame, Renderer, TouchAction};
-use mw_pxo::songs::{load_chart, Difficulty};
+use mw_core::boss::BossController;
+use mw_core::gameplay::{
+    calc_hp_gain, calc_original_score_tier, euclid_dist, sin_deg_100, GameplaySession, ObjSlot,
+    PlayMode, SongGrade, FLIGHT_DURATION_TICKS, HIT_TARGET_TICK,
+};
+use mw_core::renderer::{blend_rgb565, BlendMode};
+use mw_core::save::{HighScoreRecord, SAVE_FILE_BYTES, SAVE_MAGIC};
+use mw_core::{GameState, MusicWorldGame, Renderer, SaveData, TouchAction, SCREEN_HEIGHT, SCREEN_WIDTH};
+use mw_pxo::songs::{load_chart_with_sync_idx, load_song_table, Difficulty};
 use mw_pxo::PxoFile;
 use std::path::Path;
 
@@ -9,430 +14,506 @@ const DEV_PXO: &str =
     r"C:\Users\blade\Desktop\MusicWorldEXP\Music-World\Music World\PXO\uncompressed.pxo";
 
 #[test]
-fn verify_original_scoring_formula() {
-    // Base 10 (Tap), display scale x10, combo 1
-    assert_eq!(calc_original_score(Judgment::Good, 1, 1, false, false), 100);
-    assert_eq!(calc_original_score(Judgment::Great, 1, 1, false, false), 200);
-    // Perfect at combo 1: (2*10 + 0) * (max(0, 1-10)/20 + 2) * 10 = 400
-    assert_eq!(calc_original_score(Judgment::Perfect, 1, 1, false, false), 400);
-    // Fever x2 doubles score; Crazy x2 doubles again
-    assert_eq!(calc_original_score(Judgment::Perfect, 1, 1, true, false), 800);
-    assert_eq!(calc_original_score(Judgment::Perfect, 1, 1, true, true), 1600);
-    // Perfect at combo 30: cb=15, (20+15) * ((30-10)/20 + 2) * 10 = 1050
-    assert_eq!(calc_original_score(Judgment::Perfect, 1, 30, false, false), 1050);
-    // Consecutive Tap base = 15, Drag base = 20
-    assert_eq!(calc_original_score(Judgment::Good, 2, 4, false, false), 170);
-    assert_eq!(calc_original_score(Judgment::Great, 4, 4, false, false), 420);
-    assert_eq!(calc_original_score(Judgment::Miss, 1, 10, false, false), 0);
+fn verify_draw_image_ex_blend_modes_exact() {
+    let white = 0xFFFFu16;
+    let black = 0x0000u16;
+    let red = 0xF800u16;
+    let blue = 0x001Fu16;
+
+    assert_eq!(blend_rgb565(red, blue, BlendMode::Opaque), red);
+    assert_eq!(blend_rgb565(white, black, BlendMode::Src50Dst50), 0x7BEF);
+    assert_eq!(blend_rgb565(white, black, BlendMode::Src25Dst75), 0x39E7);
+    assert_eq!(
+        blend_rgb565(white, black, BlendMode::Src75Dst25),
+        0x7BEF + 0x39E7
+    );
+    assert_eq!(blend_rgb565(red, blue, BlendMode::InvertSrc), !red);
+    assert_eq!(blend_rgb565(red, blue, BlendMode::Xor), red ^ blue);
+    assert_eq!(blend_rgb565(red, blue, BlendMode::Lighten), red | blue);
 }
 
 #[test]
-fn verify_save_data_binary_roundtrip() {
+fn verify_exact_scoring_hp_and_rank_formulas() {
+    // Score tier 0 (Great/Good): B + c/2
+    assert_eq!(calc_original_score_tier(0, 1, 0), 10);
+    assert_eq!(calc_original_score_tier(0, 1, 8), 14);
+    assert_eq!(calc_original_score_tier(0, 2, 10), 20);
+    assert_eq!(calc_original_score_tier(0, 4, 10), 25);
+
+    // Score tier 1 (Perfect): 2*B + c/2
+    assert_eq!(calc_original_score_tier(1, 1, 0), 20);
+    assert_eq!(calc_original_score_tier(1, 1, 10), 25);
+    assert_eq!(calc_original_score_tier(1, 2, 10), 35);
+    assert_eq!(calc_original_score_tier(1, 4, 10), 45);
+
+    // Score tier 2 (Fever): (2*B + c/2) * ((c - 10)/20 + 2)
+    assert_eq!(calc_original_score_tier(2, 1, 10), 25 * 2); // 50
+    assert_eq!(calc_original_score_tier(2, 1, 30), 35 * 3); // 105
+    assert_eq!(calc_original_score_tier(2, 4, 50), 65 * 4); // 260
+
+    // Exact HP gain (`0x0d82a`): (((Max(2, combo) - 2) * 5) / 3 + 5) / 10
+    assert_eq!(calc_hp_gain(1), 0);
+    assert_eq!(calc_hp_gain(4), 0);
+    assert_eq!(calc_hp_gain(5), 1);
+    assert_eq!(calc_hp_gain(11), 2);
+    assert_eq!(calc_hp_gain(17), 3);
+
+    // Exact Rank thresholds (`0x0ab62`): purely accuracy_pct!
+    assert_eq!(SongGrade::from_accuracy(100), SongGrade::S);
+    assert_eq!(SongGrade::from_accuracy(95), SongGrade::S);
+    assert_eq!(SongGrade::from_accuracy(94), SongGrade::A);
+    assert_eq!(SongGrade::from_accuracy(85), SongGrade::A);
+    assert_eq!(SongGrade::from_accuracy(75), SongGrade::B);
+    assert_eq!(SongGrade::from_accuracy(65), SongGrade::C);
+    assert_eq!(SongGrade::from_accuracy(55), SongGrade::D);
+    assert_eq!(SongGrade::from_accuracy(45), SongGrade::E);
+    assert_eq!(SongGrade::from_accuracy(44), SongGrade::F);
+    assert_eq!(SongGrade::from_accuracy(0), SongGrade::F);
+
+    // SinDeg100 & EuclidDist sanity
+    assert_eq!(sin_deg_100(0), 0);
+    assert_eq!(sin_deg_100(90), 100);
+    assert_eq!(sin_deg_100(180), 0);
+    assert_eq!(sin_deg_100(270), -100);
+    assert_eq!(euclid_dist(0, 0, 3, 4), 5);
+}
+
+#[test]
+fn verify_save_format_1to1_and_unlock_predicates() {
     let mut save = SaveData::default();
-    save.sync_idx = 4; // +100ms
-    save.sound_on = false;
-    save.story_unlocked_stage = 5;
+    // Fresh save locks:
+    assert!(save.is_freeplay_locked());
+    assert!(save.is_crazy_locked());
+    assert!(!save.is_diff_locked(PlayMode::Story, 0));
+    assert!(!save.is_diff_locked(PlayMode::Story, 1));
+    assert!(save.is_diff_locked(PlayMode::Story, 2)); // Hard locked
+    assert!(save.is_diff_locked(PlayMode::Crazy, 0));
+    assert!(save.is_song_locked(PlayMode::FreePlay, 0, 0));
+    assert!(!save.is_song_locked(PlayMode::DjMode, 0, 0));
+
+    // --unlock-all bypasses all locks without mutating save words!
+    save.unlock_all = true;
+    assert!(!save.is_freeplay_locked());
+    assert!(!save.is_crazy_locked());
+    assert!(!save.is_diff_locked(PlayMode::Story, 2));
+    assert!(!save.is_diff_locked(PlayMode::Crazy, 2));
+    assert!(!save.is_song_locked(PlayMode::FreePlay, 0, 9));
+    save.unlock_all = false;
+
+    // Clear Stage 1 Easy -> unlocks FreePlay + FreePlay Stage 1 Easy ONLY
+    save.submit_record(
+        PlayMode::Story,
+        0,
+        0,
+        HighScoreRecord {
+            stat0: 5,
+            stat1: 40,
+            stat2: 45,
+            stat3: 30,
+            high_score: 12_345,
+            rank: 0,
+        },
+    );
+    assert!(!save.is_freeplay_locked());
+    assert!(!save.is_song_locked(PlayMode::FreePlay, 0, 0));
+    assert!(save.is_song_locked(PlayMode::FreePlay, 0, 1));
+    assert!(save.is_crazy_locked());
+
+    // Clear Stage 10 Normal -> unlocks Hard, Crazy, and Crazy Normal!
+    save.submit_record(
+        PlayMode::Story,
+        1,
+        9,
+        HighScoreRecord {
+            stat0: 10,
+            stat1: 60,
+            stat2: 70,
+            stat3: 40,
+            high_score: 54_321,
+            rank: 1,
+        },
+    );
+    assert!(!save.is_crazy_locked());
+    assert!(!save.is_diff_locked(PlayMode::Story, 2));
+    assert!(!save.is_diff_locked(PlayMode::Crazy, 1));
+    assert!(save.is_diff_locked(PlayMode::Crazy, 0)); // Crazy Easy still requires Story Stage 10 Easy!
+
+    // Binary round-trip at exact MusicWorld.txt word offsets (`0x0173ac40`)
+    save.volume = 4;
+    save.vibration = false;
+    save.note_sync_idx = 3;
+    save.sound_sync_idx = 1;
     save.tutorial_seen = true;
-    save.freeplay_unlocked = true;
-    save.hard_unlocked = true;
-    save.crazy_unlocked = true;
-    save.high_scores[0][0] = 123_456;
-    save.high_scores[9][2] = 987_654;
-    save.dj_scores[2][1] = 45_678;
-    save.crazy_scores[3] = 77_777;
+    save.save_story_progress(1, 4);
 
     let bytes = save.to_bytes();
-    assert_eq!(bytes.len(), 4096);
-    // Check original LG MusicWorld.txt header words
-    let word = |idx: usize| -> i32 {
-        i32::from_le_bytes(bytes[idx * 4..idx * 4 + 4].try_into().unwrap())
-    };
-    assert_eq!(word(0), 171);
-    assert_eq!(word(9), 4);
-    assert_eq!(word(10), 0);
-    assert_eq!(word(11), 2);
-    assert_eq!(word(12), 2);
-    assert_eq!(word(13), 2);
+    assert_eq!(bytes.len(), SAVE_FILE_BYTES);
+    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), SAVE_MAGIC);
+    // Word 0x21 + 4 = word 0x25 (byte 0x94): Easy Song 0 high_score
+    let w25 = u32::from_le_bytes(bytes[0x25 * 4..0x26 * 4].try_into().unwrap());
+    assert_eq!(w25, 12_345);
 
     let decoded = SaveData::from_bytes(&bytes);
-    assert_eq!(decoded.sync_idx, 4);
-    assert!(!decoded.sound_on);
-    assert_eq!(decoded.story_unlocked_stage, 5);
+    assert_eq!(decoded.volume, 4);
+    assert!(!decoded.vibration);
+    assert_eq!(decoded.note_sync_idx, 3);
+    assert_eq!(decoded.sound_sync_idx, 1);
     assert!(decoded.tutorial_seen);
-    assert!(decoded.freeplay_unlocked);
-    assert!(decoded.hard_unlocked);
-    assert!(decoded.crazy_unlocked);
-    assert_eq!(decoded.high_scores[0][0], 123_456);
-    assert_eq!(decoded.high_scores[9][2], 987_654);
-    assert_eq!(decoded.dj_scores[2][1], 45_678);
-    assert_eq!(decoded.crazy_scores[3], 77_777);
+    assert_eq!(decoded.story_continue_diff, 1);
+    assert_eq!(decoded.story_continue_stage, 5);
+    assert_eq!(decoded.story_records[0][0].high_score, 12_345);
+    assert_eq!(decoded.story_records[1][9].high_score, 54_321);
+    assert_eq!(decoded.story_records[1][9].rank, 1);
 }
 
 #[test]
-fn verify_all_30_beatmaps_and_render_pipeline() {
+fn verify_parabolic_physics_and_all_note_mechanics() {
     if !Path::new(DEV_PXO).exists() {
-        eprintln!("Skipping local PXO core test (bring your own uncompressed.pxo)");
         return;
     }
-    let pxo = PxoFile::open(DEV_PXO).expect("open pxo");
-    let mut game = MusicWorldGame::new(pxo).expect("init game");
-    let mut r = Renderer::new();
+    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    let songs = load_song_table(&pxo).expect("load song table");
+    let chart = load_chart_with_sync_idx(&pxo, songs[0], Difficulty::Easy, 2).expect("load song 0");
 
-    // Verify all 30 beatmaps parse cleanly
-    for song in game.songs {
-        for diff in Difficulty::ALL {
-            let chart = load_chart(game.assets.pxo(), song, diff, 0).expect("load chart");
-            let playable = chart.events.iter().filter(|e| e.is_playable()).count();
+    // 1. Parabolic trajectory symmetry: y(0) == 400, apex at t = 21, y(43) == 400
+    let s = ObjSlot {
+        obj_type: 1,
+        x: 60.0,
+        start_y: 400.0,
+        duration: FLIGHT_DURATION_TICKS,
+        t_hit: HIT_TARGET_TICK,
+        gravity: 11.79,
+        ..ObjSlot::default()
+    };
+    assert!((s.note_y_at(0) - 400.0).abs() < 0.01);
+    assert!((s.note_y_at(43) - 400.0).abs() < 0.01);
+    assert!(s.note_y_at(21) < 150.0);
+
+    // 2. Early-Electrocute (`age < 18`) triggers 0x19 (-25 HP) and despawns note
+    let (mut sess, _) = GameplaySession::new(PlayMode::FreePlay, chart.clone());
+    assert_eq!(sess.score, 100);
+    assert_eq!(sess.display_hp, 200);
+
+    // Step until first Tap Tuney spawns in slots 10..55
+    let mut tap_slot = None;
+    let mut cmds = Vec::new();
+    for _ in 0..200 {
+        sess.step_logic_tick(None, &mut cmds);
+        if let Some(idx) = (10..55).find(|&i| sess.slots[i].obj_type == 1) {
+            tap_slot = Some(idx);
+            break;
+        }
+    }
+    let idx = tap_slot.expect("first tap tuney should spawn");
+    // Advance to age = 8 (< 18 -> Early Electrocute!)
+    while sess.slots[idx].age < 8 {
+        sess.step_logic_tick(None, &mut cmds);
+    }
+    let nx = sess.slots[idx].x as i32;
+    let ny = sess.slots[idx].cur_y() as i32;
+    sess.on_pointer_down(nx, ny);
+    sess.on_pointer_up();
+    assert_eq!(sess.slots[idx].obj_type, 0, "early tap must despawn note");
+    assert_eq!(sess.target_hp, 175, "early electrocute must deduct 25 HP");
+    assert!(
+        (55..65).any(|i| sess.slots[i].obj_type == 0x19),
+        "must spawn 0x19 ELECTROCUTE_DEATH_2"
+    );
+
+    // 3. Perfect hit at exact `age == 21` awards score & advances puzzle
+    let (mut sess2, _) = GameplaySession::new(PlayMode::FreePlay, chart);
+    let mut tap_slot2 = None;
+    for _ in 0..200 {
+        sess2.step_logic_tick(None, &mut cmds);
+        if let Some(i) = (10..55).find(|&i| sess2.slots[i].obj_type == 1) {
+            tap_slot2 = Some(i);
+            break;
+        }
+    }
+    let idx2 = tap_slot2.unwrap();
+    while sess2.slots[idx2].age < HIT_TARGET_TICK {
+        sess2.step_logic_tick(None, &mut cmds);
+    }
+    let nx2 = sess2.slots[idx2].x as i32;
+    let ny2 = sess2.slots[idx2].cur_y() as i32;
+    sess2.on_pointer_down(nx2, ny2);
+    sess2.on_pointer_up();
+    assert_eq!(sess2.cnt_perfect, 1);
+    assert_eq!(sess2.score, 120); // 100 start + 2*10 = 120!
+    assert_eq!(sess2.total_notes_hit, 1);
+
+    // 4. Big Tuney (`type=2`) single-object 3-bounce shrinking + BLUE_BIG_8 (`0x10`) splash!
+    let chart_big =
+        load_chart_with_sync_idx(&pxo, songs[1], Difficulty::Easy, 2).expect("load song 1");
+    let (mut sess_b, _) = GameplaySession::new(PlayMode::FreePlay, chart_big);
+    sess_b.god_mode = true;
+    let mut big_slot = None;
+    for _ in 0..1600 {
+        sess_b.step_logic_tick(None, &mut cmds);
+        if let Some(i) = (10..55).find(|&i| sess_b.slots[i].obj_type == 2) {
+            big_slot = Some(i);
+            break;
+        }
+    }
+    let bi = big_slot.expect("song 1 must contain a Big Tuney (type=2)");
+    assert_eq!(sess_b.slots[bi].required_hits, 2);
+    for tap_num in 0..3 {
+        while sess_b.slots[bi].age < HIT_TARGET_TICK {
+            sess_b.step_logic_tick(None, &mut cmds);
+        }
+        let bx = sess_b.slots[bi].x as i32;
+        let by = sess_b.slots[bi].cur_y() as i32;
+        sess_b.on_pointer_down(bx, by);
+        sess_b.on_pointer_up();
+        if tap_num < 2 {
+            assert_eq!(sess_b.slots[bi].obj_type, 2, "Big Tuney stays alive on tap {tap_num}");
+            assert_eq!(sess_b.slots[bi].hit_count, tap_num + 1);
             assert!(
-                playable > 5,
-                "Song {} {:?} had too few notes: {}",
-                song.track.name(),
-                diff,
-                playable
+                (0..10).any(|i| sess_b.slots[i].obj_type == 0x10),
+                "mid-hit must spawn BLUE_BIG_8 (0x10) splash!"
             );
+        } else {
+            assert_eq!(sess_b.slots[bi].obj_type, 0, "Big Tuney pops on 3rd tap!");
         }
     }
 
-    // 1. Splash -> Title -> MainMenu -> GameMode -> Difficulty -> Instructions (1/5..5/5) -> IntroCutscene -> WorldMap -> Gameplay
-    game.update(600.0, None);
-    game.render(&mut r);
-    assert_eq!(game.state, GameState::Splash);
-    assert!(r.fb.iter().any(|&p| p != 0xFFFF), "splash logo should draw");
-
-    game.update(2000.0, None);
-    assert_eq!(game.state, GameState::Title);
-    game.render(&mut r);
-    assert!(r.fb.iter().any(|&p| p != 0));
-
-    // Tap title -> MainMenu
-    game.on_touch(TouchAction::Down, 120, 350);
-    game.on_touch(TouchAction::Up, 120, 350);
-    assert_eq!(game.state, GameState::MainMenu);
-    game.update(250.0, None);
-    game.render(&mut r);
-
-    // Tap Play -> GameMode
-    game.on_touch(TouchAction::Up, 120, 105);
-    assert_eq!(game.state, GameState::GameMode);
-    game.render(&mut r);
-
-    // Tap Story Mode circle (60, 137) -> Difficulty
-    game.on_touch(TouchAction::Up, 60, 137);
-    assert_eq!(game.state, GameState::Difficulty);
-    game.render(&mut r);
-
-    // Tap Easy circle (60, 140) -> Instructions (first run)
-    game.on_touch(TouchAction::Up, 60, 140);
-    assert_eq!(game.state, GameState::Instructions);
-    for page in 0..4 {
-        game.render(&mut r);
-        assert!(r.fb.iter().any(|&p| p != 0), "inst page {} blank", page);
-        // Right arrow at (222, 54)
-        game.on_touch(TouchAction::Up, 222, 54);
+    // 5. Bonus Scratch (`type=3`) grab + 24 rubs -> BONUS_BURST_4 (`0x15`) + score!
+    let chart_s3 =
+        load_chart_with_sync_idx(&pxo, songs[0], Difficulty::Normal, 2).expect("load song 0 normal");
+    let (mut sess_s, _) = GameplaySession::new(PlayMode::FreePlay, chart_s3.clone());
+    sess_s.god_mode = true;
+    let mut scratch_slot = None;
+    for _ in 0..2000 {
+        sess_s.step_logic_tick(None, &mut cmds);
+        if let Some(i) = (10..55).find(|&i| sess_s.slots[i].obj_type == 3) {
+            scratch_slot = Some(i);
+            break;
+        }
     }
-    game.render(&mut r);
-    // Tap START on page 5/5 (120, 378) -> IntroCutscene
-    game.on_touch(TouchAction::Up, 120, 378);
-    assert_eq!(game.state, GameState::IntroCutscene);
-    game.render(&mut r);
-
-    // Tap IntroCutscene -> WorldMap
-    game.on_touch(TouchAction::Up, 120, 200);
-    assert_eq!(game.state, GameState::WorldMap);
-    game.render(&mut r);
-    assert!(r.fb.iter().any(|&p| p != 0));
-
-    // Tap checkmark START (223, 383) -> Story Gameplay (Stage 1)
-    game.on_touch(TouchAction::Up, 223, 383);
-    assert_eq!(game.state, GameState::Gameplay);
-
-    // Verify Note 1 exact target Y=127 (oracle-verified) and early-tap immediate miss!
-    let (n1_time, n1_x, n1_y) = {
-        let sess = game.session().expect("stage 1 session");
-        assert_eq!(sess.notes[0].x, 60);
-        assert_eq!(sess.notes[0].y, 127);
-        (sess.notes[0].event.time_ms as f64, sess.notes[0].x, sess.notes[0].y)
-    };
-    // Advance to 500ms before Note 1 (still mid-flight!) and tap where the flying Tuney currently is
-    game.update(16.0, Some(n1_time - 500.0));
-    game.render(&mut r);
-    assert!(r.fb.iter().any(|&p| p != 0));
-    // Flying Tuney at p = 1 - 500/1150 ≈ 0.565 -> y ≈ 127 + 273*(0.435)^2 ≈ 179
-    game.on_touch(TouchAction::Down, n1_x, 179);
-    game.on_touch(TouchAction::Up, n1_x, 179);
-    {
-        let sess = game.session().unwrap();
-        assert_eq!(sess.miss, 1, "tapping a flying Tuney too early must trigger an immediate early MISS");
-        assert!(sess.crowd_cry_ms > 0, "early miss must make bottom crowd cry");
+    if let Some(si) = scratch_slot {
+        while sess_s.slots[si].age < HIT_TARGET_TICK {
+            sess_s.step_logic_tick(None, &mut cmds);
+        }
+        let sx = sess_s.slots[si].x as i32;
+        let sy = sess_s.slots[si].cur_y() as i32;
+        let score_before = sess_s.score;
+        sess_s.on_pointer_down(sx, sy);
+        assert_eq!(sess_s.active_hold_slot, Some(si), "Scratch must grab on TouchDown");
+        for rub in 0..30 {
+            let rx = if rub % 2 == 0 { 60 } else { 180 };
+            sess_s.on_pointer_move(rx, sy);
+            if sess_s.slots[si].obj_type == 0 {
+                break;
+            }
+        }
+        sess_s.on_pointer_up();
+        assert_eq!(sess_s.slots[si].obj_type, 0, "Scratch must pop after 24 rubs");
+        assert!(sess_s.score > score_before + 100, "Scratch pop must award bonus score");
+        assert!((0..10).any(|i| sess_s.slots[i].obj_type == 0x15), "must spawn BONUS_BURST_4");
     }
 
-    // Advance to Note 2 exact beat and tap on-time -> must award score & cheer crowd!
-    let (n2_time, n2_x, n2_y) = {
-        let sess = game.session().unwrap();
-        (sess.notes[1].event.time_ms as f64, sess.notes[1].x, sess.notes[1].y)
-    };
-    game.update(16.0, Some(n2_time));
-    game.on_touch(TouchAction::Down, n2_x, n2_y);
-    game.on_touch(TouchAction::Up, n2_x, n2_y);
-    {
-        let sess = game.session().unwrap();
-        assert!(sess.score > 100, "on-time tap on Note 2 should award points");
-        assert!(sess.crowd_cheer_ms > 0, "hit should make crowd cheer");
+    // 6. Drag (`type=4`) grab + follow arch within 80px -> completes cleanly!
+    let (mut sess_d, _) = GameplaySession::new(PlayMode::FreePlay, chart_s3);
+    sess_d.god_mode = true;
+    let mut drag_slot = None;
+    for _ in 0..2000 {
+        sess_d.step_logic_tick(None, &mut cmds);
+        if let Some(i) = (10..55).find(|&i| sess_d.slots[i].obj_type == 4) {
+            drag_slot = Some(i);
+            break;
+        }
     }
-    let _ = n1_y;
-
-    // Also smoke-render JukeBox, Settings, HighScore, and WorldUnlockCutscene
-    for st in [
-        GameState::JukeBox,
-        GameState::Settings,
-        GameState::HighScore,
-        GameState::WorldUnlockCutscene,
-    ] {
-        game.state = st;
-        game.render(&mut r);
-        assert!(r.fb.iter().any(|&p| p != 0), "state {:?} rendered blank", st);
+    let di = drag_slot.expect("song 0 normal must contain a Drag note (type=4)");
+    while sess_d.slots[di].age < HIT_TARGET_TICK {
+        sess_d.step_logic_tick(None, &mut cmds);
     }
+    let dx0 = sess_d.slots[di].x as i32;
+    let dy0 = sess_d.slots[di].cur_y() as i32;
+    sess_d.on_pointer_down(dx0, dy0);
+    assert_eq!(sess_d.active_hold_slot, Some(di), "Drag must latch on TouchDown");
+    let perf_before = sess_d.cnt_perfect;
+    for _ in 0..100 {
+        if sess_d.slots[di].obj_type == 0 {
+            break;
+        }
+        let fx = sess_d.slots[di].drag_x(false) as i32;
+        let fy = sess_d.slots[di].drag_y(false) as i32;
+        sess_d.on_pointer_move(fx, fy);
+        sess_d.step_logic_tick(None, &mut cmds);
+    }
+    sess_d.on_pointer_up();
+    assert_eq!(sess_d.slots[di].obj_type, 0, "Drag must complete along arch");
+    assert_eq!(sess_d.cnt_perfect, perf_before + 1, "Drag completion must award Perfect");
+}
 
-    // Verify all 4 Boss Stages (3: Flowercula, 6: Kongga, 9: Space Invader, 10: Prince Shutter)
-    assert_eq!(game.assets.boss_flowercula.len(), 33);
-    assert_eq!(game.assets.boss_kongga.len(), 27);
-    assert_eq!(game.assets.boss_invader_heads.len(), 11);
-    assert_eq!(game.assets.boss_invader_parts.len(), 33);
-    assert_eq!(game.assets.boss_shutter_parts.len(), 34);
-    assert_eq!(game.assets.boss_shutter_gas.len(), 6);
+#[test]
+fn verify_all_four_bosses_state_machines_and_rendering() {
+    if !Path::new(DEV_PXO).exists() {
+        return;
+    }
+    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    let mut game = MusicWorldGame::new(pxo).expect("init game");
+    let mut renderer = Renderer::new();
 
-    let dump_dir = std::env::var("MW_DUMP_BOSSES_DIR").ok();
-    let dump_ppm = |r: &Renderer, name: &str| {
-        if let Some(dir) = &dump_dir {
+    for &song_idx in &[2usize, 5, 8, 9] {
+        // Test Boss Warning Siren + Boss Comic reveal (`0x112f2` + `0x0fec4`)
+        game.selected_song = song_idx;
+        game.enter_state(GameState::BossIntro);
+        for _ in 0..3 {
+            game.step_logic_tick();
+            game.render(&mut renderer);
+        }
+        assert!(renderer.fb.iter().any(|&p| p != 0), "Boss Siren must render");
+
+        for _ in 0..30 {
+            game.step_logic_tick();
+        }
+        game.render(&mut renderer);
+        assert!(renderer.fb.iter().any(|&p| p != 0), "Boss Comic must render");
+
+        // Test all 5 boss states (Idle Ph1/2/3, Hit, Windup, Laugh, Active Attack)
+        game.start_song(PlayMode::Story, song_idx, Difficulty::Easy);
+        for state in [0, 1, 2, 3, 4] {
+            if let Some(sess) = game.session_mut() {
+                sess.boss = BossController::new(song_idx);
+                sess.boss.n_state = state;
+                sess.boss.frame_cnt = if state == 0 { 16 } else { 10 };
+                sess.boss.attack_pattern = 2;
+                sess.elapsed_cs = sess.duration_cs * 9 / 10; // Phase 3 Rage
+            }
+            game.render(&mut renderer);
+            assert!(
+                renderer.fb.iter().any(|&p| p != 0),
+                "Boss song {song_idx} state {state} must render pixels"
+            );
+        }
+    }
+}
+
+#[test]
+fn verify_full_ui_navigation_and_optional_parity_dump() {
+    if !Path::new(DEV_PXO).exists() {
+        return;
+    }
+    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    let mut game = MusicWorldGame::new(pxo).expect("init game");
+    game.set_unlock_all(true);
+    let mut renderer = Renderer::new();
+
+    let out_dir = std::env::var("MW_PARITY_OUT").ok();
+
+    let save_ppm = |name: &str, fb: &[u16]| {
+        if let Some(ref dir) = out_dir {
             let _ = std::fs::create_dir_all(dir);
-            let mut ppm = Vec::with_capacity(240 * 400 * 3 + 32);
-            ppm.extend_from_slice(b"P6\n240 400\n255\n");
-            for &px in &r.fb {
+            let path = Path::new(dir).join(format!("{name}.ppm"));
+            let mut buf = Vec::with_capacity(32 + SCREEN_WIDTH * SCREEN_HEIGHT * 3);
+            buf.extend_from_slice(format!("P6\n{} {}\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT).as_bytes());
+            for &px in fb {
                 let r5 = ((px >> 11) & 0x1F) as u8;
                 let g6 = ((px >> 5) & 0x3F) as u8;
                 let b5 = (px & 0x1F) as u8;
-                ppm.push((r5 << 3) | (r5 >> 2));
-                ppm.push((g6 << 2) | (g6 >> 4));
-                ppm.push((b5 << 3) | (b5 >> 2));
+                buf.push((r5 << 3) | (r5 >> 2));
+                buf.push((g6 << 2) | (g6 >> 4));
+                buf.push((b5 << 3) | (b5 >> 2));
             }
-            let _ = std::fs::write(format!("{dir}/{name}.ppm"), ppm);
+            let _ = std::fs::write(path, buf);
         }
     };
 
-    // Dump Story Stage 1 (seamless 7x10 interlocking jigsaw grid + flying note!)
-    game.state = GameState::WorldMap;
-    game.on_touch(TouchAction::Up, 223, 383);
-    game.update(16.0, Some(n1_time - 420.0));
-    game.render(&mut r);
-    dump_ppm(&r, "rust_mode_story");
+    // Splash -> Title -> MainMenu -> GameMode -> Difficulty -> SongSelect
+    game.state_frame = 5;
+    game.render(&mut renderer);
+    save_ppm("01_splash", &renderer.fb);
 
-    // Cycle stages on WorldMap via top-right arrow (200, 60)
-    let mut current_stage = 0usize;
-    for &(boss_stage, bname) in &[
-        (2usize, "flowercula"),
-        (5, "kongga"),
-        (8, "invader"),
-        (9, "shutter"),
+    game.enter_state(GameState::Title);
+    for _ in 0..8 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("02_title", &renderer.fb);
+
+    game.enter_state(GameState::MainMenu);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("03_main_menu", &renderer.fb);
+
+    game.enter_state(GameState::GameMode);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("04_game_mode", &renderer.fb);
+
+    // Also test fresh locked GameMode
+    game.set_unlock_all(false);
+    game.render(&mut renderer);
+    save_ppm("04b_game_mode_locked", &renderer.fb);
+    game.set_unlock_all(true);
+
+    game.play_mode = PlayMode::FreePlay;
+    game.enter_state(GameState::Difficulty);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("05_difficulty", &renderer.fb);
+
+    game.selected_diff = Difficulty::Easy;
+    game.selected_song = 0;
+    game.enter_state(GameState::SongSelect);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("06_song_select_s1", &renderer.fb);
+
+    game.selected_song = 2;
+    game.render(&mut renderer);
+    save_ppm("06b_song_select_s3_flowercula", &renderer.fb);
+
+    game.enter_state(GameState::JukeBox);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("07_jukebox", &renderer.fb);
+
+    game.enter_state(GameState::Settings);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("08_settings", &renderer.fb);
+
+    game.enter_state(GameState::Instructions);
+    for _ in 0..10 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("09_instructions_p1", &renderer.fb);
+
+    // Boss Siren & Boss Gameplay renders for all 4 bosses
+    game.selected_song = 2;
+    game.enter_state(GameState::BossIntro);
+    game.state_frame = 2;
+    game.render(&mut renderer);
+    save_ppm("10_boss_siren", &renderer.fb);
+
+    game.state_frame = 40;
+    game.render(&mut renderer);
+    save_ppm("11_boss_comic_flowercula", &renderer.fb);
+
+    // Gameplay renders: Normal Puzzle, DJ Mode, and all 4 Bosses
+    game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
+    for _ in 0..120 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("12_gameplay_s1_puzzle", &renderer.fb);
+
+    game.start_song(PlayMode::DjMode, 0, Difficulty::Easy);
+    for _ in 0..120 { game.step_logic_tick(); }
+    game.render(&mut renderer);
+    save_ppm("13_gameplay_dj_mode", &renderer.fb);
+
+    for &(si, name) in &[
+        (2usize, "14_boss_flowercula"),
+        (5, "15_boss_kongga"),
+        (8, "16_boss_invader"),
+        (9, "17_boss_shutter"),
     ] {
-        game.state = GameState::WorldMap;
-        while current_stage != boss_stage {
-            game.on_touch(TouchAction::Up, 200, 60);
-            current_stage = (current_stage + 1) % 10;
-        }
-        game.on_touch(TouchAction::Up, 223, 383); // START
-        assert_eq!(game.state, GameState::Gameplay);
-        {
-            let sess = game.session().expect("boss session");
-            assert!(sess.boss.is_some(), "Stage {} should have a boss", boss_stage + 1);
-            assert!(
-                sess.notes.iter().any(|n| matches!(
-                    n.kind,
-                    NoteKind::Tap { .. } | NoteKind::Drag { .. } | NoteKind::Consecutive { .. }
-                )),
-                "Boss stage {} should contain notes",
-                boss_stage + 1
-            );
-        }
-        // Advance past warning banner into clean Idle boss frame (t=3600ms)
-        game.update(3600.0, Some(3600.0));
-        game.render(&mut r);
-        assert!(r.fb.iter().any(|&p| p != 0));
-        dump_ppm(&r, &format!("rust_boss{boss_stage}_{bname}"));
+        game.start_song(PlayMode::Story, si, Difficulty::Easy);
+        for _ in 0..20 { game.step_logic_tick(); }
+        game.render(&mut renderer);
+        save_ppm(name, &renderer.fb);
     }
 
-    // 2. Verify DJ Mode (5-lane vertical scrolling + lane hit + 6 non-boss Song Select)
-    game.state = GameState::GameMode;
-    game.on_touch(TouchAction::Up, 60, 260); // DJ Mode
-    assert_eq!(game.state, GameState::Difficulty);
-    game.on_touch(TouchAction::Up, 180, 140); // Normal
-    assert_eq!(game.state, GameState::SongSelect);
-    game.render(&mut r);
-    dump_ppm(&r, "rust_select_dj0");
-    game.on_touch(TouchAction::Up, 120, 343); // START
-    assert_eq!(game.state, GameState::Gameplay);
-    let first_note_info = {
-        let sess = game.session().expect("dj session");
-        assert_eq!(sess.mode, PlayMode::DjMode);
-        (sess.notes[0].event.time_ms as f64, sess.notes[0].lane)
-    };
-    game.update(16.0, Some(first_note_info.0 - 350.0));
-    game.render(&mut r);
-    dump_ppm(&r, "rust_mode_dj");
-    game.update(16.0, Some(first_note_info.0));
-    game.on_dj_lane_key(first_note_info.1);
-    assert!(
-        game.session().unwrap().score > 0,
-        "DJ lane hit on exact beat should award points"
-    );
-
-    // 3. Verify Crazy Mode (all 10 Song Select boss silhouettes + Hard seamless jigsaw gameplay!)
-    game.state = GameState::GameMode;
-    game.on_touch(TouchAction::Up, 180, 260); // Crazy Mode -> SongSelect (starts at song 0)
-    assert_eq!(game.state, GameState::SongSelect);
-    for s in 0..10usize {
-        if matches!(s, 2 | 5 | 8 | 9) {
-            game.render(&mut r);
-            dump_ppm(&r, &format!("rust_select_boss{s}"));
-        }
-        game.on_touch(TouchAction::Up, 218, 182); // Next song -> wraps back to 0 after 10 taps!
-    }
-    game.on_touch(TouchAction::Up, 120, 343); // START song 0 in Crazy Mode!
-    assert_eq!(game.state, GameState::Gameplay);
-    let sess = game.session().expect("crazy session");
-    assert_eq!(sess.mode, PlayMode::Crazy);
-    assert_eq!(sess.chart.difficulty, Difficulty::Hard);
-    game.update(16.0, Some(8000.0));
-    game.render(&mut r);
-    dump_ppm(&r, "rust_mode_crazy");
-    assert!(r.fb.iter().any(|&p| p != 0));
-}
-
-#[test]
-fn verify_oracle_mechanics_timing_big_blue_drag_and_boss() {
-    use mw_core::gameplay::{BossState, GameplaySession, MissAnim};
-    use mw_pxo::songs::load_song_table;
-
-    if !Path::new(DEV_PXO).exists() {
-        return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("open pxo");
-    let songs = load_song_table(&pxo).expect("songs");
-
-    // 1. Exact tight timing & Early-Tap Electrocuted Skull Death on Song 0 (Easy)
-    let chart0 = load_chart(&pxo, songs[0], Difficulty::Easy, 0).expect("chart 0");
-    let (mut sess, _) = GameplaySession::new(PlayMode::Story, chart0);
-    let n0_t = sess.notes[0].event.time_ms as f64;
-    let (n0_x, n0_y) = (sess.notes[0].x, sess.notes[0].y);
-    // Tap 260ms early -> must trigger immediate Electrocuted Skull Miss!
-    sess.update(16.0, Some(n0_t - 260.0));
-    let p = 1.0 - (260.0f32 / 1100.0);
-    let cur_y = n0_y + ((400 - n0_y) as f32 * (1.0 - p) * (1.0 - p)) as i32;
-    sess.on_touch_down(n0_x, cur_y);
-    sess.on_touch_up();
-    assert_eq!(sess.miss, 1, "260ms early tap must be an immediate miss");
-    assert_eq!(
-        sess.judgments.last().unwrap().miss_anim,
-        MissAnim::Electrocuted,
-        "early tap must play the electrocuted skull death animation"
-    );
-
-    // 2. Blue Tuney (variant 4/5) swipe gesture via TouchAction::Move!
-    let blue_idx = sess
-        .notes
-        .iter()
-        .position(|n| matches!(n.kind, NoteKind::Tap { variant } if variant >= 4))
-        .expect("Song 0 has Blue Tuney notes");
-    let bt = sess.notes[blue_idx].event.time_ms as f64;
-    let (bx, by) = (sess.notes[blue_idx].x, sess.notes[blue_idx].y);
-    sess.hp = 24;
-    sess.update(16.0, Some(bt - 20.0));
-    // Start finger outside Blue Tuney, then swipe across it!
-    sess.on_touch_down(bx - 70, by);
-    sess.on_touch_move(bx - 20, by);
-    sess.on_touch_move(bx, by);
-    sess.on_touch_up();
-    assert!(
-        sess.notes[blue_idx].hit,
-        "swiping across a Blue Tuney on-beat must register a hit"
-    );
-
-    // 3. Big Yellow Consecutive 3-Tap (type=2 sub=6,7,8) & Curved Drag (type=4) on Song 1 (Picnic)
-    let chart1 = load_chart(&pxo, songs[1], Difficulty::Easy, 0).expect("chart 1");
-    let (mut sess1, _) = GameplaySession::new(PlayMode::Story, chart1);
-    let consec_idx = sess1
-        .notes
-        .iter()
-        .position(|n| matches!(n.kind, NoteKind::Consecutive { step: 1 }))
-        .expect("Song 1 has Big Yellow Consecutive 3-tap");
-    for step_off in 0..3 {
-        let ni = consec_idx + step_off;
-        let nt = sess1.notes[ni].event.time_ms as f64;
-        let (nx, ny) = (sess1.notes[ni].x, sess1.notes[ni].y);
-        sess1.hp = 24;
-        sess1.update(16.0, Some(nt));
-        sess1.on_touch_down(nx, ny);
-        sess1.on_touch_up();
-        assert!(
-            sess1.notes[ni].hit,
-            "Big Yellow Consecutive step {} must be cleanly clickable!",
-            step_off + 1
-        );
-    }
-
-    // Curved Drag note on Song 1
-    let chart1b = load_chart(&pxo, songs[1], Difficulty::Easy, 0).expect("chart 1b");
-    let (mut sess1b, _) = GameplaySession::new(PlayMode::Story, chart1b);
-    let drag_idx = sess1b
-        .notes
-        .iter()
-        .position(|n| matches!(n.kind, NoteKind::Drag { .. }))
-        .expect("Song 1 has Drag note");
-    let (dt0, dx0, dy0, dt1, dx1, dy1) = match sess1b.notes[drag_idx].kind {
-        NoteKind::Drag { end_time_ms, end_x, end_y, .. } => (
-            sess1b.notes[drag_idx].event.time_ms as f64,
-            sess1b.notes[drag_idx].x,
-            sess1b.notes[drag_idx].y,
-            end_time_ms as f64,
-            end_x,
-            end_y,
-        ),
-        _ => unreachable!(),
-    };
-    sess1b.hp = 24;
-    sess1b.update(16.0, Some(dt0));
-    sess1b.on_touch_down(dx0, dy0);
-    assert!(sess1b.notes[drag_idx].holding, "Drag note must latch on start");
-    sess1b.update(16.0, Some((dt0 + dt1) * 0.5));
-    sess1b.on_touch_move((dx0 + dx1) / 2, (dy0 + dy1) / 2 - 28);
-    sess1b.update(16.0, Some(dt1));
-    sess1b.on_touch_move(dx1, dy1);
-    sess1b.on_touch_up();
-    assert!(sess1b.notes[drag_idx].hit, "Dragging along curved arch must complete cleanly");
-
-    // 4. 1:1 Flowercula Boss Telegraph (sub=10) & Attack (sub=11) + Rotating Light expiry!
-    let chart2 = load_chart(&pxo, songs[2], Difficulty::Easy, 0).expect("chart 2");
-    let (mut sess2, _) = GameplaySession::new(PlayMode::Story, chart2);
-    assert!(sess2.boss.as_ref().unwrap().warning_banner_ms > 0);
-    sess2.update(2000.0, Some(2000.0));
-    assert_eq!(
-        sess2.boss.as_ref().unwrap().warning_banner_ms,
-        0,
-        "Rotating warning siren must clear before Note 1 launches"
-    );
-    let tele_t = sess2
-        .boss
-        .as_ref()
-        .unwrap()
-        .attack_events
-        .iter()
-        .find(|&&(_, sub)| sub == 10)
-        .map(|&(t, _)| t)
-        .expect("Flowercula has sub=10 Telegraph event");
-    sess2.hp = 24;
-    sess2.update(16.0, Some(tele_t as f64 + 10.0));
-    assert_eq!(
-        sess2.boss.as_ref().unwrap().state,
-        BossState::Telegraph,
-        "type=8 sub=10 must trigger Flowercula Telegraph (glinting crosshair eyes)"
-    );
+    // Touch sanity on Title -> MainMenu
+    game.enter_state(GameState::Title);
+    game.on_touch(TouchAction::Up, 120, 200);
+    assert_eq!(game.state, GameState::MainMenu);
 }

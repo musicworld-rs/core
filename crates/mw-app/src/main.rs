@@ -26,6 +26,7 @@ struct CliConfig {
     pxo_path: PathBuf,
     sf2_path: Option<PathBuf>,
     scale: usize,
+    unlock_all: bool,
 }
 
 fn find_default_file(candidates: &[&str]) -> Option<PathBuf> {
@@ -43,6 +44,7 @@ fn parse_args() -> CliConfig {
     let mut pxo: Option<PathBuf> = None;
     let mut sf2: Option<PathBuf> = None;
     let mut scale: usize = 2;
+    let mut unlock_all = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -60,6 +62,10 @@ fn parse_args() -> CliConfig {
                     scale = s.clamp(1, 4);
                 }
                 i += 2;
+            }
+            "--unlock-all" => {
+                unlock_all = true;
+                i += 1;
             }
             _ => i += 1,
         }
@@ -79,7 +85,7 @@ fn parse_args() -> CliConfig {
     let Some(pxo_path) = pxo_path else {
         eprintln!("Music World (Rust Rewrite) requires your own `MusicWorld.pxo` or `uncompressed.pxo` file.");
         eprintln!("Usage:");
-        eprintln!("  mw-app --pxo <path/to/MusicWorld.pxo> [--sf2 <path/to/soundfont.sf2>] [--scale 1..4]");
+        eprintln!("  mw-app --pxo <path/to/MusicWorld.pxo> [--sf2 <path/to/soundfont.sf2>] [--scale 1..4] [--unlock-all]");
         std::process::exit(1);
     };
 
@@ -95,6 +101,7 @@ fn parse_args() -> CliConfig {
         pxo_path,
         sf2_path,
         scale,
+        unlock_all,
     }
 }
 
@@ -314,8 +321,12 @@ fn main() {
     }
 
     let save_path = PathBuf::from("savedata/MusicWorld.txt");
-    let game = MusicWorldGame::with_save_path(pxo, Some(save_path))
+    let mut game = MusicWorldGame::with_save_path(pxo, Some(save_path))
         .expect("failed to initialize Music World");
+    if cfg.unlock_all {
+        game.set_unlock_all(true);
+        println!("--unlock-all enabled: all modes, difficulties, and songs unlocked!");
+    }
     let renderer = Renderer::new();
 
     let event_loop = EventLoop::new().expect("event loop");

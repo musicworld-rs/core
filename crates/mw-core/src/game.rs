@@ -1,18 +1,100 @@
-//! Clean-room 1:1 Music World state machine (`mw-core`).
+//! Clean-room 1:1 Music World state machine (`mw-core`) matching `0x0a524..0x1b450`.
 //!
-//! Covers Splash, Title, MainMenu, GameMode (Story / Free Play / DJ / Crazy),
-//! Difficulty, 5-page animated Instructions, Intro Cutscene, Story World Map,
-//! Song Select, JukeBox, Settings, High Scores, Rhythm Gameplay, and Results.
+//! Covers Splash (`0x00`), Title (`0x01`), MainMenu (`0x02`), StoryContinue (`0x03`),
+//! Settings (`0x04`), Instructions 5/6-page (`0x05`), HighScores 3-step (`0x07->0x08->0x06`),
+//! GameMode (`0x0d`), Difficulty (`0x0e`), SongSelect (`0x0f`), IntroCutscene (`0x10`),
+//! JukeBox (`0x11`), WorldMap + Boss Warning Siren + Boss Pre-Battle Comics (`0x0a/4`),
+//! Gameplay (`0x0a/1`), Pause (`0x0b`), Result (`0x0a/2`), GameOver (`0x0a/3`), and
+//! Grand Ending + 15-line Credits (`0x0a/5`).
 
 use crate::assets::{addr, AssetBank};
 use crate::audio::AudioCommand;
-use crate::gameplay::{GameplaySession, PlayMode};
-use crate::renderer::Renderer;
-use crate::save::SaveData;
+use crate::boss::is_boss_song;
+use crate::gameplay::{GameplaySession, PlayMode, StageResult, LOGIC_TICK_MS};
+use crate::renderer::{BlendMode, ClipRect, Renderer};
+use crate::save::{HighScoreRecord, SaveData};
 use mw_pxo::audio::{MidiTrack, WavSfx};
-use mw_pxo::songs::{load_chart, load_song_table, Difficulty, SongMeta};
-use mw_pxo::{PxoFile, Result};
+use mw_pxo::songs::{
+    load_chart_with_sync_idx, load_song_table, Difficulty, SongMeta, SONG_TITLES, USER_SYNC_CS,
+};
+use mw_pxo::{PxoFile, Result, SCREEN_HEIGHT, SCREEN_WIDTH};
 use std::path::PathBuf;
+
+const HALF_W: i32 = (SCREEN_WIDTH / 2) as i32; // 120
+const HALF_H: i32 = (SCREEN_HEIGHT / 2) as i32; // 200
+
+/// Exact 6 non-boss songs playable in DJ Mode (`0x1b1fe..0x1b21c`).
+const DJ_SONGS: [usize; 6] = [0, 1, 3, 4, 6, 7];
+
+/// Exact Intro Comic 9-panel coordinates (`RO_0x106f24`).
+const INTRO_COMIC_POS: [(i32, i32); 9] = [
+    (4, 10),
+    (4, 54),
+    (19, 123),
+    (4, 250),
+    (37, 10),
+    (70, 10),
+    (7, 90),
+    (4, 177),
+    (27, 340),
+];
+
+/// Exact Boss Pre-Battle Comic panel counts (`RO_0x106ff8 = [5, 4, 4, 4]`) & coordinates (`RO_0x106f70`).
+const BOSS_COMIC_COUNTS: [usize; 4] = [5, 4, 4, 4];
+const BOSS_COMIC_STARTS: [usize; 4] = [0, 5, 9, 13];
+const BOSS_COMIC_POS: [(i32, i32); 17] = [
+    // World 0: Flowercula (5 panels)
+    (4, 4),
+    (67, 4),
+    (151, 4),
+    (4, 106),
+    (67, 94),
+    // World 1: Kongga (4 panels)
+    (4, 4),
+    (66, 4),
+    (4, 118),
+    (4, 147),
+    // World 2: Space Invader (4 panels)
+    (4, 4),
+    (4, 97),
+    (53, 97),
+    (153, 97),
+    // World 3: Prince Shutter (4 panels)
+    (4, 4),
+    (4, 71),
+    (56, 71),
+    (138, 24),
+];
+
+/// Exact Grand Ending 15-line scrolling credits (`RO_0x1cb40`).
+const CREDITS_LINES: [&str; 15] = [
+    "PROGRAMMER",
+    "MINGYU KIM",
+    "",
+    "DESIGNER",
+    "JIYOUNG SHIN",
+    "",
+    "SOUND",
+    "HYUNGUN CHO",
+    "",
+    "Q.A",
+    "SARAH CHOI",
+    "",
+    "",
+    "THANK YOU",
+    "FOR PLAYING",
+];
+
+/// Exact Game Over title bounce table (`RO_0x1070b0 = [40, 10, -5, 6]`).
+const GAMEOVER_BOUNCE: [i32; 4] = [40, 10, -5, 6];
+
+/// Tuney standing positions on the 4 World Map islands (`RO_0x107084` anchored relative to bottom-right).
+const WORLD_TUNEY_POS: [(i32, i32); 4] = [
+    (162, 325), // World 0: Flower Garden
+    (68, 255),  // World 1: Jungle
+    (148, 165), // World 2: Future City
+    (56, 84),   // World 3: Dark Moon
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchAction {
@@ -26,29 +108,23 @@ pub enum GameState {
     Splash,
     Title,
     MainMenu,
+    StoryContinue,
     GameMode,
     Difficulty,
     Instructions,
     IntroCutscene,
     WorldMap,
+    BossIntro,
     SongSelect,
     JukeBox,
     Settings,
+    HighScoreMode,
+    HighScoreDiff,
     HighScore,
     Gameplay,
     Result,
     WorldUnlockCutscene,
 }
-
-const SYNC_STEPS_MS: [i32; 5] = [-100, -50, 0, 50, 100];
-
-/// Tuney standing positions on each of the 4 World Map islands.
-const WORLD_TUNEY_POS: [(i32, i32); 4] = [
-    (162, 325), // World 1: Flower Garden
-    (68, 255),  // World 2: Jungle
-    (148, 165), // World 3: Future City
-    (56, 84),   // Final: Dark Moon
-];
 
 pub struct MusicWorldGame {
     pub assets: AssetBank,
@@ -59,18 +135,41 @@ pub struct MusicWorldGame {
     pub volume: u8, // 0..=7
     pub exit_requested: bool,
 
+    // Exact 20 Hz frame & menu animation state
     state_time_ms: f64,
-    menu_anim_ms: f64,
-    play_mode: PlayMode,
-    selected_song: usize,
-    selected_diff: Difficulty,
-    inst_page: usize,       // 0..=4 (1/5 .. 5/5)
-    inst_from_story: bool,  // true when entered via Story Mode first-play
-    cutscene_phase: u8,     // 0 = Orchestra, 1 = Invasion
-    unlock_cutscene_world: usize, // 1=Jungle, 2=FutureCity, 3=DarkMoon, 4=GrandEnding
+    tick_accum_ms: f64,
+    pub state_frame: i32,
+    anim_step: i32, // 0..4 intro, 4 idle
+    slide_timer: i32,
+    prev_state: GameState,
+
+    // Selection state
+    pub play_mode: PlayMode,
+    pub selected_song: usize,
+    pub selected_diff: Difficulty,
+
+    // Instructions
+    inst_page: usize,
+    inst_from_story: bool,
+    inst_from_pause: bool,
+
+    // Settings
+    settings_from_pause: bool,
+    settings_sel_row: usize, // 1=Vibration, 2=NoteSync, 3=SoundSync
+
+    // HighScore 3-step viewer
+    hs_mode: PlayMode,
+    hs_diff: Difficulty,
+    hs_song: usize,
+
+    // Cutscene / JukeBox / Gameplay
+    unlock_cutscene_world: usize,
     jukebox_idx: usize,
     jukebox_playing: bool,
+    jukebox_elapsed_ms: f64,
     session: Option<GameplaySession>,
+    last_result: Option<StageResult>,
+    result_rank_sfx_played: bool,
     audio_queue: Vec<AudioCommand>,
 }
 
@@ -86,28 +185,46 @@ impl MusicWorldGame {
             .as_ref()
             .map(|p| SaveData::load_file(p))
             .unwrap_or_default();
+        let vol = ((save.volume * 7) / 5).min(7) as u8;
         Ok(Self {
             assets,
             songs,
             state: GameState::Splash,
-            volume: if save.sound_on { 6 } else { 0 },
+            volume: vol.max(4),
             save,
             save_path,
             exit_requested: false,
             state_time_ms: 0.0,
-            menu_anim_ms: 0.0,
+            tick_accum_ms: 0.0,
+            state_frame: 0,
+            anim_step: 0,
+            slide_timer: 0,
+            prev_state: GameState::MainMenu,
             play_mode: PlayMode::Story,
             selected_song: 0,
             selected_diff: Difficulty::Easy,
             inst_page: 0,
             inst_from_story: false,
-            cutscene_phase: 0,
+            inst_from_pause: false,
+            settings_from_pause: false,
+            settings_sel_row: 1,
+            hs_mode: PlayMode::FreePlay,
+            hs_diff: Difficulty::Easy,
+            hs_song: 0,
             unlock_cutscene_world: 0,
             jukebox_idx: 0,
             jukebox_playing: false,
+            jukebox_elapsed_ms: 0.0,
             session: None,
+            last_result: None,
+            result_rank_sfx_played: false,
             audio_queue: Vec::new(),
         })
+    }
+
+    /// Enable or disable the optional `--unlock-all` override.
+    pub fn set_unlock_all(&mut self, unlock: bool) {
+        self.save.unlock_all = unlock;
     }
 
     fn persist_save(&self) {
@@ -117,11 +234,19 @@ impl MusicWorldGame {
     }
 
     pub fn sync_offset_ms(&self) -> i32 {
-        SYNC_STEPS_MS[self.save.sync_idx.min(4)]
+        USER_SYNC_CS[self.save.note_sync_idx.min(4)] * 10
     }
 
     pub fn session(&self) -> Option<&GameplaySession> {
         self.session.as_ref()
+    }
+
+    pub fn session_mut(&mut self) -> Option<&mut GameplaySession> {
+        self.session.as_mut()
+    }
+
+    pub fn last_result(&self) -> Option<StageResult> {
+        self.last_result
     }
 
     pub fn drain_audio_commands(&mut self) -> Vec<AudioCommand> {
@@ -130,14 +255,14 @@ impl MusicWorldGame {
 
     pub fn set_volume(&mut self, vol: u8) {
         self.volume = vol.min(7);
-        self.save.sound_on = self.volume > 0;
+        self.save.volume = ((self.volume as usize) * 5 + 3) / 7;
         self.audio_queue.push(AudioCommand::SetVolume(self.volume));
         self.persist_save();
     }
 
     pub fn toggle_pause(&mut self) {
-        if let Some(sess) = &mut self.session {
-            if self.state == GameState::Gameplay {
+        if self.state == GameState::Gameplay {
+            if let Some(sess) = &mut self.session {
                 sess.paused = !sess.paused;
                 self.audio_queue.push(if sess.paused {
                     AudioCommand::PauseBgm
@@ -149,17 +274,25 @@ impl MusicWorldGame {
     }
 
     pub fn on_dj_lane_key(&mut self, lane: usize) {
-        if self.state == GameState::Gameplay {
+        if self.state == GameState::Gameplay && lane < 5 {
             if let Some(sess) = &mut self.session {
-                sess.on_lane_key(lane);
+                let lx = 31 + (lane as i32) * 44;
+                let ly = 148;
+                sess.on_pointer_down(lx, ly);
+                sess.on_pointer_up();
             }
         }
     }
 
-    fn enter_state(&mut self, next: GameState) {
+    /// Jump directly into a state (useful for deterministic visual parity testing).
+    pub fn enter_state(&mut self, next: GameState) {
+        self.prev_state = self.state;
         self.state = next;
         self.state_time_ms = 0.0;
-        self.menu_anim_ms = 0.0;
+        self.tick_accum_ms = 0.0;
+        self.state_frame = 0;
+        self.anim_step = 0;
+        self.slide_timer = 0;
         match next {
             GameState::Title => {
                 self.audio_queue.push(AudioCommand::PlayMidi {
@@ -172,68 +305,157 @@ impl MusicWorldGame {
                 self.audio_queue.push(AudioCommand::StopBgm);
             }
             GameState::IntroCutscene => {
-                self.cutscene_phase = 0;
                 self.audio_queue.push(AudioCommand::PlayMidi {
                     track: MidiTrack::IntroFanfare,
                     looping: false,
                 });
             }
+            GameState::BossIntro => {
+                self.audio_queue.push(AudioCommand::StopBgm);
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::BossWarning));
+            }
+            GameState::SongSelect => {
+                if self.play_mode == PlayMode::DjMode && !DJ_SONGS.contains(&self.selected_song) {
+                    self.selected_song = 0;
+                }
+            }
+            GameState::HighScore => {
+                if self.hs_mode == PlayMode::DjMode && !DJ_SONGS.contains(&self.hs_song) {
+                    self.hs_song = 0;
+                }
+            }
             _ => {}
         }
     }
 
-    fn start_song(&mut self, mode: PlayMode, song_idx: usize, diff: Difficulty) {
-        let actual_diff = if mode == PlayMode::Crazy {
-            Difficulty::Hard
-        } else {
-            diff
-        };
-        let meta = self.songs[song_idx];
-        let chart = match load_chart(self.assets.pxo(), meta, actual_diff, self.sync_offset_ms()) {
+    /// Start gameplay directly for `(mode, song_idx, diff)` (`0x178a6`).
+    pub fn start_song(&mut self, mode: PlayMode, song_idx: usize, diff: Difficulty) {
+        let meta = self.songs[song_idx.min(9)];
+        let chart = match load_chart_with_sync_idx(
+            self.assets.pxo(),
+            meta,
+            diff,
+            self.save.note_sync_idx,
+        ) {
             Ok(c) => c,
             Err(_) => return,
         };
-        let (sess, mut cmds) = GameplaySession::new(mode, chart);
+        let (sess, mut cmds) = GameplaySession::new_with_options(
+            mode,
+            chart,
+            self.save.sound_sync_idx,
+            self.save.vibration,
+        );
         self.audio_queue.append(&mut cmds);
         self.session = Some(sess);
+        self.last_result = None;
+        self.play_mode = mode;
+        self.selected_song = song_idx;
+        self.selected_diff = diff;
         self.state = GameState::Gameplay;
         self.state_time_ms = 0.0;
-        self.audio_queue.push(AudioCommand::PlayMidi {
-            track: meta.track,
-            looping: false,
-        });
+        self.tick_accum_ms = 0.0;
+        self.state_frame = 0;
     }
 
-    pub fn update(&mut self, dt_ms: f64, audio_clock_ms: Option<f64>) {
+    /// Advance by `dt_ms` (real-time from `mw-app`), stepping exact 50 ms logic ticks.
+    pub fn update(&mut self, dt_ms: f64, _audio_clock_ms: Option<f64>) {
         self.state_time_ms += dt_ms;
-        self.menu_anim_ms += dt_ms;
+        self.tick_accum_ms += dt_ms.min(200.0);
+        while self.tick_accum_ms >= LOGIC_TICK_MS {
+            self.tick_accum_ms -= LOGIC_TICK_MS;
+            self.step_logic_tick();
+        }
+    }
+
+    /// Advance EXACTLY ONE 50 ms logic frame (`20 Hz`, matching `0x19ed8`).
+    pub fn step_logic_tick(&mut self) {
+        self.state_frame = (self.state_frame + 1) % 65_500;
+        if self.slide_timer > 0 {
+            self.slide_timer -= 1;
+        }
+        // Exact button entry anim (`0x19da6`: increments every even frame `0 -> 4` over 8 frames)
+        if self.anim_step < 4 && (self.state_frame & 1) == 0 {
+            self.anim_step += 1;
+        }
 
         match self.state {
             GameState::Splash => {
-                if self.state_time_ms >= 2200.0 {
+                // Exact 0x189f6: frame > 45 -> Title
+                if self.state_frame > 45 {
                     self.enter_state(GameState::Title);
                 }
             }
             GameState::IntroCutscene => {
-                if self.cutscene_phase == 0 && self.state_time_ms >= 4200.0 {
-                    self.cutscene_phase = 1;
-                    self.state_time_ms = 0.0;
-                    self.audio_queue.push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
+                let phase = self.state_frame / 3;
+                if phase >= 65 && phase < 90 && (self.state_frame % 12) == 10 {
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
+                }
+                if phase == 45 {
                     self.audio_queue.push(AudioCommand::PlayMidi {
                         track: MidiTrack::IntroAttack,
                         looping: false,
                     });
-                } else if self.cutscene_phase == 1 && self.state_time_ms >= 4500.0 {
+                }
+                if phase >= 130 {
                     self.enter_state(GameState::WorldMap);
                 }
             }
+            GameState::BossIntro => {
+                if self.state_frame == 5 {
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
+                }
+            }
+            GameState::JukeBox => {
+                if self.jukebox_playing {
+                    self.jukebox_elapsed_ms += LOGIC_TICK_MS;
+                    if self.jukebox_idx < 10 {
+                        let dur = self.songs[self.jukebox_idx].duration_ms as f64;
+                        if self.jukebox_elapsed_ms >= dur {
+                            self.jukebox_playing = false;
+                            self.jukebox_elapsed_ms = 0.0;
+                            self.audio_queue.push(AudioCommand::StopBgm);
+                        }
+                    }
+                }
+            }
             GameState::Gameplay => {
-                let finished = self
-                    .session
-                    .as_mut()
-                    .and_then(|s| s.update(dt_ms, audio_clock_ms));
-                if let Some(cleared) = finished {
+                let mut cmds = Vec::new();
+                let mut done: Option<bool> = None;
+                if let Some(sess) = &mut self.session {
+                    if !sess.paused {
+                        sess.step_logic_tick(Some(&self.assets), &mut cmds);
+                        if sess.failed {
+                            done = Some(false);
+                        } else if sess.finished {
+                            done = Some(true);
+                        }
+                    }
+                }
+                self.audio_queue.append(&mut cmds);
+                if let Some(cleared) = done {
                     self.finish_stage(cleared);
+                }
+            }
+            GameState::Result => {
+                if let Some(res) = self.last_result {
+                    if res.cleared {
+                        let sub = self.state_frame - 24;
+                        if sub == 7 && res.accuracy_pct > 0 {
+                            self.audio_queue.push(AudioCommand::PlayMidi {
+                                track: MidiTrack::ScoreCounting,
+                                looping: false,
+                            });
+                        }
+                        if sub == 16 && !self.result_rank_sfx_played {
+                            self.result_rank_sfx_played = true;
+                            self.audio_queue
+                                .push(AudioCommand::PlayWav(WavSfx::LevelGrade));
+                        }
+                    }
                 }
             }
             _ => {}
@@ -241,69 +463,39 @@ impl MusicWorldGame {
     }
 
     fn finish_stage(&mut self, cleared: bool) {
-        let mut world_unlocked = false;
         let mut unlock_world_id = 0usize;
         if let Some(sess) = &self.session {
+            let res = sess.build_result();
+            self.last_result = Some(res);
             let si = sess.chart.song.index;
             let di = sess.chart.difficulty as usize;
-            match sess.mode {
-                PlayMode::DjMode => {
-                    if sess.score > self.save.dj_scores[si][di] {
-                        self.save.dj_scores[si][di] = sess.score;
+
+            if cleared {
+                let rec = HighScoreRecord {
+                    stat0: res.great_good,
+                    stat1: res.perfect,
+                    stat2: res.total_hit_combo_pts,
+                    stat3: res.max_combo,
+                    high_score: res.score,
+                    rank: res.rank as u32,
+                };
+                self.save.submit_record(sess.mode, di, si, rec);
+
+                if sess.mode == PlayMode::Story {
+                    self.save.save_story_progress(di, si);
+                    if si == 2 || si == 5 || si == 8 {
+                        unlock_world_id = self.songs[si].world + 1;
+                    } else if si == 9 {
+                        unlock_world_id = 4; // Grand Ending!
                     }
                 }
-                PlayMode::Crazy => {
-                    if sess.score > self.save.crazy_scores[si] {
-                        self.save.crazy_scores[si] = sess.score;
-                    }
-                }
-                PlayMode::Story | PlayMode::FreePlay => {
-                    if sess.score > self.save.high_scores[si][di] {
-                        self.save.high_scores[si][di] = sess.score;
-                    }
-                    if cleared && sess.mode == PlayMode::Story {
-                        if si >= self.save.story_unlocked_stage && si < 9 {
-                            let prev_world = self.songs[si].world;
-                            self.save.story_unlocked_stage = si + 1;
-                            if self.songs[si + 1].world > prev_world {
-                                world_unlocked = true;
-                                unlock_world_id = self.songs[si + 1].world;
-                            }
-                        } else if si == 2 || si == 5 || si == 8 {
-                            // Replay Boss clear still triggers boss defeat celebration
-                            unlock_world_id = self.songs[si].world + 1;
-                        }
-                        self.save.freeplay_unlocked = true;
-                        if si == 9 {
-                            self.save.hard_unlocked = true;
-                            self.save.crazy_unlocked = true;
-                            world_unlocked = true;
-                            unlock_world_id = 4; // Grand Ending Orchestra Celebration!
-                        }
-                    }
-                }
+                self.persist_save();
             }
         }
-        self.persist_save();
         self.unlock_cutscene_world = unlock_world_id;
-
-        self.state = GameState::Result;
-        self.state_time_ms = 0.0;
-        if cleared {
-            self.audio_queue.push(AudioCommand::PlayWav(if world_unlocked {
-                WavSfx::WorldUnlock
-            } else {
-                WavSfx::LevelGrade
-            }));
-            self.audio_queue.push(AudioCommand::PlayMidi {
-                track: if unlock_world_id == 4 {
-                    MidiTrack::IntroFanfare
-                } else {
-                    MidiTrack::ScoreCounting
-                },
-                looping: false,
-            });
-        } else {
+        self.result_rank_sfx_played = false;
+        self.enter_state(GameState::Result);
+        if !cleared {
             self.audio_queue.push(AudioCommand::PlayMidi {
                 track: MidiTrack::GameOver,
                 looping: false,
@@ -311,6 +503,9 @@ impl MusicWorldGame {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Touch Dispatchers
+    // -------------------------------------------------------------------------
     pub fn on_touch(&mut self, action: TouchAction, x: i32, y: i32) {
         match self.state {
             GameState::Splash => {
@@ -320,42 +515,59 @@ impl MusicWorldGame {
             }
             GameState::Title => {
                 if action == TouchAction::Up {
-                    self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                     self.enter_state(GameState::MainMenu);
                 }
             }
             GameState::MainMenu => self.touch_main_menu(action, x, y),
+            GameState::StoryContinue => self.touch_story_continue(action, x, y),
             GameState::GameMode => self.touch_game_mode(action, x, y),
             GameState::Difficulty => self.touch_difficulty(action, x, y),
             GameState::Instructions => self.touch_instructions(action, x, y),
             GameState::IntroCutscene => {
                 if action == TouchAction::Up {
-                    self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                     self.audio_queue.push(AudioCommand::StopBgm);
                     self.enter_state(GameState::WorldMap);
                 }
             }
             GameState::WorldMap => self.touch_world_map(action, x, y),
+            GameState::BossIntro => {
+                if action == TouchAction::Up {
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                    self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+                }
+            }
             GameState::SongSelect => self.touch_song_select(action, x, y),
             GameState::JukeBox => self.touch_jukebox(action, x, y),
             GameState::Settings => self.touch_settings(action, x, y),
-            GameState::HighScore => {
-                if action == TouchAction::Up && (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-                    self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
-                    self.enter_state(GameState::MainMenu);
-                }
-            }
+            GameState::HighScoreMode => self.touch_hs_mode(action, x, y),
+            GameState::HighScoreDiff => self.touch_hs_diff(action, x, y),
+            GameState::HighScore => self.touch_hs_view(action, x, y),
             GameState::Gameplay => self.touch_gameplay(action, x, y),
             GameState::Result => self.touch_result(action, x, y),
             GameState::WorldUnlockCutscene => {
                 if action == TouchAction::Up {
-                    self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                     self.audio_queue.push(AudioCommand::StopBgm);
+                    let was_ending = self.unlock_cutscene_world == 4;
                     self.unlock_cutscene_world = 0;
-                    self.enter_state(GameState::WorldMap);
+                    self.enter_state(if was_ending {
+                        GameState::MainMenu
+                    } else {
+                        GameState::WorldMap
+                    });
                 }
             }
         }
+    }
+
+    fn hit_back_btn(x: i32, y: i32) -> bool {
+        (x - 17).abs() <= 23 && (y - 383).abs() <= 23
     }
 
     fn touch_main_menu(&mut self, action: TouchAction, x: i32, y: i32) {
@@ -364,27 +576,64 @@ impl MusicWorldGame {
         }
         for i in 0..6 {
             let cy = 105 + (i as i32) * 40;
-            if (x - 120).abs() <= 90 && (y - cy).abs() <= 17 {
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            if (x - 120).abs() <= 90 && (y - cy).abs() <= 18 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                 match i {
                     0 => self.enter_state(GameState::GameMode),
                     1 => self.enter_state(GameState::JukeBox),
                     2 => {
                         self.inst_page = 0;
                         self.inst_from_story = false;
+                        self.inst_from_pause = false;
                         self.enter_state(GameState::Instructions);
                     }
-                    3 => self.enter_state(GameState::Settings),
-                    4 => self.enter_state(GameState::HighScore),
+                    3 => {
+                        self.settings_from_pause = false;
+                        self.settings_sel_row = 1;
+                        self.enter_state(GameState::Settings);
+                    }
+                    4 => self.enter_state(GameState::HighScoreMode),
                     5 => self.exit_requested = true,
                     _ => {}
                 }
                 return;
             }
         }
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
             self.enter_state(GameState::Title);
+        }
+    }
+
+    fn touch_story_continue(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::GameMode);
+            return;
+        }
+        // Continue (120, 175)
+        if (x - 120).abs() <= 90 && (y - 175).abs() <= 20 {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.selected_diff = Difficulty::from_index(self.save.story_continue_diff);
+            self.selected_song = self.save.story_continue_stage.min(9);
+            self.enter_state(GameState::WorldMap);
+            return;
+        }
+        // New Game (120, 230)
+        if (x - 120).abs() <= 90 && (y - 230).abs() <= 20 {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.save.reset_story_progress();
+            self.persist_save();
+            self.selected_song = 0;
+            self.enter_state(GameState::Difficulty);
         }
     }
 
@@ -392,30 +641,37 @@ impl MusicWorldGame {
         if action != TouchAction::Up {
             return;
         }
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
             self.enter_state(GameState::MainMenu);
             return;
         }
-        // 4 circle buttons: Story(60,137), FreePlay(180,137), DJ(60,260), Crazy(180,260)
         let hit = |cx: i32, cy: i32| (x - cx).pow(2) + (y - cy).pow(2) <= 50 * 50;
         if hit(60, 137) {
             self.play_mode = PlayMode::Story;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.enter_state(GameState::Difficulty);
-        } else if hit(180, 137) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            if self.save.has_story_continue() {
+                self.enter_state(GameState::StoryContinue);
+            } else {
+                self.enter_state(GameState::Difficulty);
+            }
+        } else if hit(180, 137) && !self.save.is_freeplay_locked() {
             self.play_mode = PlayMode::FreePlay;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.enter_state(GameState::Difficulty);
         } else if hit(60, 260) {
             self.play_mode = PlayMode::DjMode;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.enter_state(GameState::Difficulty);
-        } else if hit(180, 260) {
+        } else if hit(180, 260) && !self.save.is_crazy_locked() {
             self.play_mode = PlayMode::Crazy;
-            self.selected_diff = Difficulty::Hard;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.enter_state(GameState::SongSelect);
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.enter_state(GameState::Difficulty);
         }
     }
 
@@ -423,9 +679,331 @@ impl MusicWorldGame {
         if action != TouchAction::Up {
             return;
         }
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
             self.enter_state(GameState::GameMode);
+            return;
+        }
+        let hit = |cx: i32, cy: i32| (x - cx).pow(2) + (y - cy).pow(2) <= 50 * 50;
+        let chosen = if hit(60, 140) && !self.save.is_diff_locked(self.play_mode, 0) {
+            Some(Difficulty::Easy)
+        } else if hit(180, 140) && !self.save.is_diff_locked(self.play_mode, 1) {
+            Some(Difficulty::Normal)
+        } else if hit(120, 260) && !self.save.is_diff_locked(self.play_mode, 2) {
+            Some(Difficulty::Hard)
+        } else {
+            None
+        };
+        if let Some(diff) = chosen {
+            self.selected_diff = diff;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            if self.play_mode == PlayMode::Story {
+                if !self.save.tutorial_seen {
+                    self.inst_page = 0;
+                    self.inst_from_story = true;
+                    self.inst_from_pause = false;
+                    self.enter_state(GameState::Instructions);
+                } else {
+                    self.enter_state(GameState::IntroCutscene);
+                }
+            } else {
+                self.enter_state(GameState::SongSelect);
+            }
+        }
+    }
+
+    fn touch_instructions(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        let total_pages = if self.inst_from_story { 5 } else { 6 };
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            if self.inst_from_pause {
+                self.inst_from_pause = false;
+                self.state = GameState::Gameplay;
+            } else if self.inst_from_story {
+                self.enter_state(GameState::Difficulty);
+            } else {
+                self.enter_state(GameState::MainMenu);
+            }
+            return;
+        }
+        if self.inst_page > 0 && (x - 20).abs() <= 24 && (y - 54).abs() <= 24 {
+            self.inst_page -= 1;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            return;
+        }
+        if self.inst_page + 1 < total_pages && (x - 222).abs() <= 24 && (y - 54).abs() <= 24 {
+            self.inst_page += 1;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            return;
+        }
+        if self.inst_page + 1 == total_pages && (x - 120).abs() <= 68 && (y - 378).abs() <= 22 {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.save.tutorial_seen = true;
+            self.persist_save();
+            if self.inst_from_pause {
+                self.inst_from_pause = false;
+                self.state = GameState::Gameplay;
+            } else if self.inst_from_story {
+                self.enter_state(GameState::IntroCutscene);
+            } else {
+                self.enter_state(GameState::MainMenu);
+            }
+        }
+    }
+
+    fn touch_world_map(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::Difficulty);
+            return;
+        }
+        // Checkmark START button (223, 383)
+        if (x - 223).abs() <= 24 && (y - 383).abs() <= 24 {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            if is_boss_song(self.selected_song) {
+                self.enter_state(GameState::BossIntro);
+            } else {
+                self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+            }
+            return;
+        }
+        // Stage prev/next on top bar
+        if (42..=84).contains(&y) {
+            if x < 64 {
+                self.selected_song = (self.selected_song + 9) % 10;
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+                return;
+            }
+            if x > 176 {
+                self.selected_song = (self.selected_song + 1) % 10;
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+                return;
+            }
+        }
+        for (w, &(wx, wy)) in WORLD_TUNEY_POS.iter().enumerate() {
+            if (x - wx).pow(2) + (y - wy).pow(2) <= 52 * 52 {
+                self.selected_song = match w {
+                    0 => 0,
+                    1 => 3,
+                    2 => 6,
+                    _ => 9,
+                };
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+                return;
+            }
+        }
+    }
+
+    fn step_song_carousel(mode: PlayMode, cur: usize, dir: i32) -> usize {
+        if mode == PlayMode::DjMode {
+            let pos = DJ_SONGS.iter().position(|&s| s == cur).unwrap_or(0);
+            let next = if dir < 0 {
+                (pos + DJ_SONGS.len() - 1) % DJ_SONGS.len()
+            } else {
+                (pos + 1) % DJ_SONGS.len()
+            };
+            DJ_SONGS[next]
+        } else if dir < 0 {
+            (cur + 9) % 10
+        } else {
+            (cur + 1) % 10
+        }
+    }
+
+    fn touch_song_select(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::Difficulty);
+            return;
+        }
+        if (y - 182).abs() <= 34 && x < 56 {
+            self.selected_song = Self::step_song_carousel(self.play_mode, self.selected_song, -1);
+            self.slide_timer = 2;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            return;
+        }
+        if (y - 182).abs() <= 34 && x > 184 {
+            self.selected_song = Self::step_song_carousel(self.play_mode, self.selected_song, 1);
+            self.slide_timer = 2;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            return;
+        }
+        let locked = self
+            .save
+            .is_song_locked(self.play_mode, self.selected_diff as usize, self.selected_song);
+        let hit_start = (x - 120).abs() <= 90 && (y - 343).abs() <= 26;
+        let hit_card = (x - 120).abs() <= 45 && (y - 122).abs() <= 45;
+        if !locked && (hit_start || hit_card) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+        }
+    }
+
+    fn touch_jukebox(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.jukebox_playing = false;
+            self.audio_queue.push(AudioCommand::StopBgm);
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::MainMenu);
+            return;
+        }
+        if (x - 63).abs() <= 26 && (y - 306).abs() <= 26 {
+            self.jukebox_idx = (self.jukebox_idx + 9) % 10;
+            self.slide_timer = 2;
+            self.jukebox_elapsed_ms = 0.0;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            if self.jukebox_playing {
+                self.audio_queue.push(AudioCommand::PlayMidi {
+                    track: self.songs[self.jukebox_idx].track,
+                    looping: false,
+                });
+            }
+            return;
+        }
+        if (x - 177).abs() <= 26 && (y - 306).abs() <= 26 {
+            self.jukebox_idx = (self.jukebox_idx + 1) % 10;
+            self.slide_timer = 2;
+            self.jukebox_elapsed_ms = 0.0;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            if self.jukebox_playing {
+                self.audio_queue.push(AudioCommand::PlayMidi {
+                    track: self.songs[self.jukebox_idx].track,
+                    looping: false,
+                });
+            }
+            return;
+        }
+        if (x - 120).pow(2) + (y - 322).pow(2) <= 38 * 38 {
+            self.jukebox_playing = !self.jukebox_playing;
+            self.jukebox_elapsed_ms = 0.0;
+            if self.jukebox_playing {
+                self.audio_queue.push(AudioCommand::PlayMidi {
+                    track: self.songs[self.jukebox_idx].track,
+                    looping: false,
+                });
+            } else {
+                self.audio_queue.push(AudioCommand::StopBgm);
+            }
+        }
+    }
+
+    fn touch_settings(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.persist_save();
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            if self.settings_from_pause {
+                self.settings_from_pause = false;
+                self.state = GameState::Gameplay;
+            } else {
+                self.enter_state(GameState::MainMenu);
+            }
+            return;
+        }
+        // Row 1: Vibration (y = 78..146)
+        if (76..=146).contains(&y) {
+            self.settings_sel_row = 1;
+            if x < 120 {
+                self.save.vibration = true;
+            } else {
+                self.save.vibration = false;
+            }
+            self.persist_save();
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            return;
+        }
+        // Row 2: Note Sync (y = 148..232, 5 steps across x = 21..217)
+        if (148..=232).contains(&y) {
+            self.settings_sel_row = 2;
+            let idx = (((x - 21).max(0) + 24) / 49).clamp(0, 4) as usize;
+            self.save.note_sync_idx = idx;
+            self.persist_save();
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+            return;
+        }
+        // Row 3: Sound Sync (y = 234..326, 5 steps across x = 21..217)
+        if (234..=326).contains(&y) {
+            self.settings_sel_row = 3;
+            let idx = (((x - 21).max(0) + 24) / 49).clamp(0, 4) as usize;
+            self.save.sound_sync_idx = idx;
+            self.persist_save();
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+        }
+    }
+
+    fn touch_hs_mode(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::MainMenu);
+            return;
+        }
+        let hit = |cx: i32, cy: i32| (x - cx).pow(2) + (y - cy).pow(2) <= 50 * 50;
+        if hit(60, 140) {
+            self.hs_mode = PlayMode::FreePlay;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.enter_state(GameState::HighScoreDiff);
+        } else if hit(180, 140) {
+            self.hs_mode = PlayMode::DjMode;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.enter_state(GameState::HighScoreDiff);
+        } else if hit(120, 260) {
+            self.hs_mode = PlayMode::Crazy;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.enter_state(GameState::HighScoreDiff);
+        }
+    }
+
+    fn touch_hs_diff(&mut self, action: TouchAction, x: i32, y: i32) {
+        if action != TouchAction::Up {
+            return;
+        }
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::HighScoreMode);
             return;
         }
         let hit = |cx: i32, cy: i32| (x - cx).pow(2) + (y - cy).pow(2) <= 50 * 50;
@@ -438,220 +1016,35 @@ impl MusicWorldGame {
         } else {
             None
         };
-        if let Some(diff) = chosen {
-            self.selected_diff = diff;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            if self.play_mode == PlayMode::Story {
-                if !self.save.tutorial_seen {
-                    self.inst_page = 0;
-                    self.inst_from_story = true;
-                    self.enter_state(GameState::Instructions);
-                } else {
-                    self.enter_state(GameState::WorldMap);
-                }
-            } else {
-                self.enter_state(GameState::SongSelect);
-            }
+        if let Some(d) = chosen {
+            self.hs_diff = d;
+            self.hs_song = 0;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+            self.enter_state(GameState::HighScore);
         }
     }
 
-    fn touch_instructions(&mut self, action: TouchAction, x: i32, y: i32) {
+    fn touch_hs_view(&mut self, action: TouchAction, x: i32, y: i32) {
         if action != TouchAction::Up {
             return;
         }
-        // Back button (17, 383)
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(if self.inst_from_story {
-                GameState::Difficulty
-            } else {
-                GameState::MainMenu
-            });
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.enter_state(GameState::HighScoreDiff);
             return;
         }
-        // Left arrow (20, 54)
-        if self.inst_page > 0 && (x - 20).abs() <= 24 && (y - 54).abs() <= 24 {
-            self.inst_page -= 1;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            return;
-        }
-        // Right arrow (222, 54)
-        if self.inst_page < 4 && (x - 222).abs() <= 24 && (y - 54).abs() <= 24 {
-            self.inst_page += 1;
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            return;
-        }
-        // START button on page 5/5 (120, 378)
-        if self.inst_page == 4 && (x - 120).abs() <= 68 && (y - 378).abs() <= 22 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.save.tutorial_seen = true;
-            self.persist_save();
-            if self.inst_from_story {
-                self.enter_state(GameState::IntroCutscene);
-            } else {
-                self.enter_state(GameState::MainMenu);
-            }
-        }
-    }
-
-    fn touch_world_map(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
-            return;
-        }
-        // Back button (17, 383)
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::Difficulty);
-            return;
-        }
-        // Checkmark START button (223, 383)
-        if (x - 223).abs() <= 24 && (y - 383).abs() <= 24 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
-            return;
-        }
-        // Stage prev/next on top bar (y = 50..80)
-        if y >= 42 && y <= 84 {
-            if x < 64 {
-                self.selected_song = (self.selected_song + 9) % 10;
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-                return;
-            }
-            if x > 176 {
-                self.selected_song = (self.selected_song + 1) % 10;
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-                return;
-            }
-        }
-        // Tap directly on one of the 4 World Islands
-        for (w, &(wx, wy)) in WORLD_TUNEY_POS.iter().enumerate() {
-            if (x - wx).pow(2) + (y - wy).pow(2) <= 52 * 52 {
-                self.selected_song = match w {
-                    0 => 0,
-                    1 => 3,
-                    2 => 6,
-                    _ => 9,
-                };
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-                return;
-            }
-        }
-    }
-
-    fn touch_song_select(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
-            return;
-        }
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(if self.play_mode == PlayMode::Crazy {
-                GameState::GameMode
-            } else {
-                GameState::Difficulty
-            });
-            return;
-        }
-        if (y - 182).abs() <= 34 && x < 56 {
-            if self.play_mode == PlayMode::DjMode {
-                const DJ_SONGS: [usize; 6] = [0, 1, 3, 4, 6, 7];
-                let pos = DJ_SONGS.iter().position(|&s| s == self.selected_song).unwrap_or(0);
-                self.selected_song = DJ_SONGS[(pos + DJ_SONGS.len() - 1) % DJ_SONGS.len()];
-            } else {
-                self.selected_song = (self.selected_song + 9) % 10;
-            }
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            return;
-        }
-        if (y - 182).abs() <= 34 && x > 184 {
-            if self.play_mode == PlayMode::DjMode {
-                const DJ_SONGS: [usize; 6] = [0, 1, 3, 4, 6, 7];
-                let pos = DJ_SONGS.iter().position(|&s| s == self.selected_song).unwrap_or(0);
-                self.selected_song = DJ_SONGS[(pos + 1) % DJ_SONGS.len()];
-            } else {
-                self.selected_song = (self.selected_song + 1) % 10;
-            }
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            return;
-        }
-        if (x - 120).abs() <= 90 && (y - 343).abs() <= 26 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.start_song(self.play_mode, self.selected_song, self.selected_diff);
-        }
-    }
-
-    fn touch_jukebox(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
-            return;
-        }
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::MainMenu);
-            return;
-        }
-        if (x - 63).abs() <= 26 && (y - 306).abs() <= 26 {
-            self.jukebox_idx = (self.jukebox_idx + MidiTrack::ALL.len() - 1) % MidiTrack::ALL.len();
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            if self.jukebox_playing {
-                self.audio_queue.push(AudioCommand::PlayMidi {
-                    track: MidiTrack::ALL[self.jukebox_idx],
-                    looping: true,
-                });
-            }
-            return;
-        }
-        if (x - 177).abs() <= 26 && (y - 306).abs() <= 26 {
-            self.jukebox_idx = (self.jukebox_idx + 1) % MidiTrack::ALL.len();
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            if self.jukebox_playing {
-                self.audio_queue.push(AudioCommand::PlayMidi {
-                    track: MidiTrack::ALL[self.jukebox_idx],
-                    looping: true,
-                });
-            }
-            return;
-        }
-        if (x - 120).pow(2) + (y - 322).pow(2) <= 38 * 38 {
-            self.jukebox_playing = !self.jukebox_playing;
-            if self.jukebox_playing {
-                self.audio_queue.push(AudioCommand::PlayMidi {
-                    track: MidiTrack::ALL[self.jukebox_idx],
-                    looping: true,
-                });
-            } else {
-                self.audio_queue.push(AudioCommand::StopBgm);
-            }
-        }
-    }
-
-    fn touch_settings(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
-            return;
-        }
-        if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::MainMenu);
-            return;
-        }
-        if (y - 140).abs() <= 22 {
-            if x < 100 && self.volume > 0 {
-                self.set_volume(self.volume - 1);
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            } else if x > 140 && self.volume < 7 {
-                self.set_volume(self.volume + 1);
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            }
-            return;
-        }
-        if (y - 230).abs() <= 22 {
-            if x < 100 && self.save.sync_idx > 0 {
-                self.save.sync_idx -= 1;
-                self.persist_save();
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            } else if x > 140 && self.save.sync_idx + 1 < SYNC_STEPS_MS.len() {
-                self.save.sync_idx += 1;
-                self.persist_save();
-                self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-            }
+        if (y - 182).abs() <= 40 && x < 56 {
+            self.hs_song = Self::step_song_carousel(self.hs_mode, self.hs_song, -1);
+            self.slide_timer = 2;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
+        } else if (y - 182).abs() <= 40 && x > 184 {
+            self.hs_song = Self::step_song_carousel(self.hs_mode, self.hs_song, 1);
+            self.slide_timer = 2;
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
         }
     }
 
@@ -661,33 +1054,38 @@ impl MusicWorldGame {
             if action != TouchAction::Up {
                 return;
             }
-            if (x - 120).abs() <= 90 && (y - 170).abs() <= 18 {
+            // Exact 4-button Pause overlay (`0x17a48`): Resume, Instructions, Settings, Main Menu
+            if (x - 120).abs() <= 90 && (y - 150).abs() <= 18 {
                 self.toggle_pause();
-            } else if (x - 120).abs() <= 90 && (y - 210).abs() <= 18 {
-                self.start_song(self.play_mode, self.selected_song, self.selected_diff);
-            } else if (x - 120).abs() <= 90 && (y - 250).abs() <= 18 {
+            } else if (x - 120).abs() <= 90 && (y - 190).abs() <= 18 {
+                self.inst_page = 0;
+                self.inst_from_story = false;
+                self.inst_from_pause = true;
+                self.enter_state(GameState::Instructions);
+            } else if (x - 120).abs() <= 90 && (y - 230).abs() <= 18 {
+                self.settings_from_pause = true;
+                self.settings_sel_row = 1;
+                self.enter_state(GameState::Settings);
+            } else if (x - 120).abs() <= 90 && (y - 270).abs() <= 18 {
                 self.audio_queue.push(AudioCommand::StopBgm);
-                self.enter_state(if self.play_mode == PlayMode::Story {
-                    GameState::WorldMap
-                } else {
-                    GameState::SongSelect
-                });
-            } else if (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
+                self.enter_state(GameState::MainMenu);
+            } else if Self::hit_back_btn(x, y) {
                 self.toggle_pause();
             }
             return;
         }
 
-        if action == TouchAction::Down && (x - 17).abs() <= 20 && (y - 383).abs() <= 20 {
+        // Bottom-left Pause icon hitbox (`(17, 383)` matching Oracle!)
+        if action == TouchAction::Down && Self::hit_back_btn(x, y) {
             self.toggle_pause();
             return;
         }
 
         if let Some(sess) = &mut self.session {
             match action {
-                TouchAction::Down => sess.on_touch_down(x, y),
-                TouchAction::Move => sess.on_touch_move(x, y),
-                TouchAction::Up => sess.on_touch_up(),
+                TouchAction::Down => sess.on_pointer_down(x, y),
+                TouchAction::Move => sess.on_pointer_move(x, y),
+                TouchAction::Up => sess.on_pointer_up(),
             }
         }
     }
@@ -696,18 +1094,37 @@ impl MusicWorldGame {
         if action != TouchAction::Up {
             return;
         }
-        if (x - 120).abs() <= 90 && (y - 305).abs() <= 20 {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+        let cleared = self.last_result.map(|r| r.cleared).unwrap_or(false);
+        if !cleared {
+            // Game Over (`0x18e48`): left Retry, right Main Menu
+            if x < 120 && y >= 290 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+            } else if x >= 120 && y >= 290 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+                self.audio_queue.push(AudioCommand::StopBgm);
+                self.enter_state(GameState::MainMenu);
+            }
             return;
         }
-        if ((x - 120).abs() <= 90 && (y - 350).abs() <= 20)
-            || ((x - 17).abs() <= 20 && (y - 383).abs() <= 20)
-        {
-            self.audio_queue.push(AudioCommand::PlayWav(WavSfx::MenuBack));
+
+        // Stage Clear bottom buttons (`0x0f64e`): left = Next/SongSelect, right = Retry
+        if y >= 330 {
+            if x >= 120 {
+                // Retry
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+                return;
+            }
+            // Next / Song Select
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.audio_queue.push(AudioCommand::StopBgm);
             if self.play_mode == PlayMode::Story {
-                if self.session.as_ref().map(|s| s.cleared).unwrap_or(false) && self.selected_song < 9 {
+                if self.selected_song < 9 {
                     self.selected_song += 1;
                 }
                 if self.unlock_cutscene_world > 0 {
@@ -718,7 +1135,8 @@ impl MusicWorldGame {
                             looping: true,
                         });
                     } else {
-                        self.audio_queue.push(AudioCommand::PlayWav(WavSfx::WorldUnlock));
+                        self.audio_queue
+                            .push(AudioCommand::PlayWav(WavSfx::WorldUnlock));
                     }
                 } else {
                     self.enter_state(GameState::WorldMap);
@@ -729,6 +1147,9 @@ impl MusicWorldGame {
         }
     }
 
+    // -------------------------------------------------------------------------
+    // Exact 1:1 Renderers
+    // -------------------------------------------------------------------------
     pub fn render(&mut self, r: &mut Renderer) {
         r.reset_clip();
         r.set_brightness(3);
@@ -737,20 +1158,20 @@ impl MusicWorldGame {
             GameState::Splash => self.render_splash(r),
             GameState::Title => self.render_title(r),
             GameState::MainMenu => self.render_main_menu(r),
+            GameState::StoryContinue => self.render_story_continue(r),
             GameState::GameMode => self.render_game_mode(r),
             GameState::Difficulty => self.render_difficulty(r),
             GameState::Instructions => self.render_instructions(r),
             GameState::IntroCutscene => self.render_intro_cutscene(r),
             GameState::WorldMap => self.render_world_map(r),
+            GameState::BossIntro => self.render_boss_intro(r),
             GameState::SongSelect => self.render_song_select(r),
             GameState::JukeBox => self.render_jukebox(r),
             GameState::Settings => self.render_settings(r),
+            GameState::HighScoreMode => self.render_hs_mode(r),
+            GameState::HighScoreDiff => self.render_hs_diff(r),
             GameState::HighScore => self.render_high_score(r),
-            GameState::Gameplay => {
-                if let Some(sess) = &self.session {
-                    sess.render(&mut self.assets, r);
-                }
-            }
+            GameState::Gameplay => self.render_gameplay_and_pause(r),
             GameState::Result => self.render_result(r),
             GameState::WorldUnlockCutscene => self.render_world_unlock_cutscene(r),
         }
@@ -762,25 +1183,54 @@ impl MusicWorldGame {
         }
     }
 
+    fn draw_vaddr_flip(&mut self, r: &mut Renderer, vaddr: u32, x: i32, y: i32, flip: u32) {
+        if let Some(spr) = self.assets.sprite(vaddr) {
+            r.draw_sprite_flip(spr, x, y, flip);
+        }
+    }
+
+    fn draw_gloss_card(&mut self, r: &mut Renderer, x0: i32, y0: i32, w: i32, h: i32) {
+        let white = r.pack_rgb(255, 255, 255);
+        let purple = r.pack_rgb(138, 76, 240);
+        let card_border = r.pack_rgb(76, 30, 165);
+        let card_gloss = r.pack_rgb(176, 134, 255);
+        r.fill_rect(x0 + 2, y0 + 14, w - 4, h - 28, purple);
+        r.fill_rect(x0 + 14, y0 + 2, w - 28, h - 4, purple);
+        r.fill_rect(x0 + 14, y0 + 3, w - 28, 12, card_gloss);
+        r.fill_rect(x0 + 14, y0 + h - 14, w - 28, 10, card_border);
+        r.fill_rect(x0 + 14, y0, w - 28, 2, white);
+        r.fill_rect(x0 + 14, y0 + h - 2, w - 28, 2, white);
+        r.fill_rect(x0, y0 + 14, 2, h - 28, white);
+        r.fill_rect(x0 + w - 2, y0 + 14, 2, h - 28, white);
+        if let Some(spr) = self.assets.sprite(addr::CARD_CORNER_TOP) {
+            r.draw_sprite_flip(spr, x0, y0, 0);
+            r.draw_sprite_flip(spr, x0 + w - 1, y0, 1);
+        }
+        if let Some(spr) = self.assets.sprite(addr::CARD_CORNER_BOT) {
+            r.draw_sprite_flip(spr, x0, y0 + h - 22, 0);
+            r.draw_sprite_flip(spr, x0 + w - 1, y0 + h - 22, 1);
+        }
+    }
+
+    /// Exact `0x12260`: white clear (`255,255,255`), frames 0..14 LG logo, frames 15..45 Com2uS logo.
     fn render_splash(&mut self, r: &mut Renderer) {
-        let t = self.state_time_ms;
-        let br = if t < 450.0 {
-            ((t / 150.0) as i32).clamp(0, 3)
-        } else if t > 1750.0 {
-            (((2200.0 - t) / 150.0) as i32).clamp(0, 3)
-        } else {
-            3
-        };
-        r.set_brightness(3);
         r.clear_rgb(255, 255, 255);
-        r.set_brightness(br);
-        self.draw_vaddr(r, addr::SPLASH_COM2US, 120, 200);
-        r.set_brightness(3);
+        let ptr_va = if self.state_frame < 15 {
+            addr::SPLASH_LOGO_1_PTR
+        } else {
+            addr::SPLASH_LOGO_2_PTR
+        };
+        let spr_va = self
+            .assets
+            .pxo()
+            .read_u32(ptr_va)
+            .unwrap_or(addr::SPLASH_COM2US);
+        self.draw_vaddr(r, spr_va, HALF_W, HALF_H);
     }
 
     fn render_disco_dots(&mut self, r: &mut Renderer) {
         r.clear_rgb(0, 0, 24);
-        let phase = ((self.state_time_ms / 180.0) as usize) % 3;
+        let phase = ((self.state_frame / 3) as usize) % 3;
         for col in 0..6 {
             let tile = addr::TITLE_DOT_TILES[(col + phase) % 3];
             if let Some(spr) = self.assets.sprite(tile) {
@@ -794,28 +1244,26 @@ impl MusicWorldGame {
 
     fn render_title(&mut self, r: &mut Renderer) {
         self.render_disco_dots(r);
-        self.draw_vaddr(r, addr::TITLE_LOGO, 120, 200);
-        if ((self.state_time_ms / 450.0) as u32) % 2 == 0 {
-            self.draw_vaddr(r, addr::TITLE_TOUCH_TO_PLAY, 120, 363);
+        self.draw_vaddr(r, addr::TITLE_LOGO, HALF_W, HALF_H);
+        if ((self.state_frame / 6) & 1) == 0 {
+            self.draw_vaddr(r, addr::TITLE_TOUCH_TO_PLAY, HALF_W, (SCREEN_HEIGHT as i32 * 10) / 11);
         }
     }
 
-    /// Authentic pink spotlight stage background using the exact mirrored Com2uS sprite
-    /// `0x016A_36F0` (oracle-verified: `Flip(120, 400, 0)` + `Flip(119, 400, 1)`).
     fn render_pink_stage_bg(&mut self, r: &mut Renderer) {
         r.clear_rgb(255, 68, 128);
         if let Some(spr) = self.assets.sprite(addr::MENU_STAGE_BG_HALF) {
-            r.draw_sprite_ex(spr, 120, 400, false);
-            r.draw_sprite_ex(spr, 119, 400, true);
+            r.draw_sprite_flip(spr, 120, 400, 0);
+            r.draw_sprite_flip(spr, 119, 400, 1);
         }
     }
 
     fn render_menu_bg_and_back(&mut self, r: &mut Renderer) {
         self.render_pink_stage_bg(r);
-        self.draw_vaddr(r, addr::MENU_BG, 120, 0);
-        let anim_idx = ((self.menu_anim_ms / 50.0) as usize).min(3);
+        self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
+        let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[anim_idx], 17, 383);
-        if anim_idx == 3 {
+        if self.anim_step >= 4 {
             self.draw_vaddr(r, addr::BACK_ARROW, 17, 383);
         }
     }
@@ -823,39 +1271,72 @@ impl MusicWorldGame {
     fn render_main_menu(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         self.draw_vaddr(r, addr::MENU_HEADER_MAIN, 3, 3);
-        let anim_idx = ((self.menu_anim_ms / 50.0) as usize).min(3);
+        let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
         let pill = addr::MENU_PILL_ANIM[anim_idx];
         for i in 0..6 {
             let cy = 105 + (i as i32) * 40;
-            self.draw_vaddr(r, pill, 120, cy);
-            if anim_idx == 3 {
-                self.draw_vaddr(r, addr::MENU_MAIN_LABELS[i], 120, cy);
+            self.draw_vaddr(r, pill, HALF_W, cy);
+            if self.anim_step >= 4 {
+                self.draw_vaddr(r, addr::MENU_MAIN_LABELS[i], HALF_W, cy);
             }
         }
     }
 
+    fn render_story_continue(&mut self, r: &mut Renderer) {
+        self.render_menu_bg_and_back(r);
+        self.draw_vaddr(r, addr::MENU_HEADER_STORY, 3, 3);
+        let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
+        let pill = addr::MENU_PILL_ANIM[anim_idx];
+        self.draw_vaddr(r, pill, HALF_W, 175);
+        self.draw_vaddr(r, pill, HALF_W, 230);
+        if self.anim_step >= 4 {
+            self.draw_vaddr(r, addr::LABEL_CONTINUE, HALF_W, 175);
+            self.draw_vaddr(r, addr::LABEL_NEW_GAME, HALF_W, 230);
+        }
+    }
+
+    /// Exact Game Mode (`0x0d`, `0x16ff8`) with authentic FreePlay & Crazy lock padlocks!
     fn render_game_mode(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         self.draw_vaddr(r, addr::MENU_HEADER_GAMEMODE, 3, 3);
 
-        // Exact 4-circle layout verified from menu_gamemode.png oracle dump!
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 60, 137);
-        self.draw_vaddr(r, addr::ICON_STORY, 60, 137);
-        self.draw_vaddr(r, addr::LABEL_STORY, 60, 180);
-
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 180, 137);
-        self.draw_vaddr(r, addr::ICON_FREEPLAY, 180, 137);
-        self.draw_vaddr(r, addr::LABEL_FREEPLAY, 180, 180);
-
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 60, 260);
-        self.draw_vaddr(r, addr::ICON_DJ, 60, 260);
-        self.draw_vaddr(r, addr::LABEL_DJ, 60, 303);
-
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 180, 260);
-        self.draw_vaddr(r, addr::ICON_CRAZY, 180, 260);
-        self.draw_vaddr(r, addr::LABEL_CRAZY, 180, 303);
+        let icon_y_off = match self.anim_step {
+            0..=2 => 20,
+            3 => -20,
+            _ => 0,
+        };
+        let items = [
+            (60, 137, addr::ICON_STORY, addr::LABEL_STORY, false),
+            (
+                180,
+                137,
+                addr::ICON_FREEPLAY,
+                addr::LABEL_FREEPLAY,
+                self.save.is_freeplay_locked(),
+            ),
+            (60, 260, addr::ICON_DJ, addr::LABEL_DJ, false),
+            (
+                180,
+                260,
+                addr::ICON_CRAZY,
+                addr::LABEL_CRAZY,
+                self.save.is_crazy_locked(),
+            ),
+        ];
+        for (cx, cy, icon, label, locked) in items {
+            self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
+            if locked {
+                self.draw_vaddr(r, addr::PADLOCK, cx, cy);
+            } else {
+                self.draw_vaddr(r, icon, cx, cy + icon_y_off);
+                if self.anim_step >= 4 {
+                    self.draw_vaddr(r, label, cx, cy + 43);
+                }
+            }
+        }
     }
 
+    /// Exact Difficulty (`0x0e`, `0x16856`) with authentic Hard / Crazy per-difficulty lock padlocks!
     fn render_difficulty(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         let header = match self.play_mode {
@@ -866,264 +1347,409 @@ impl MusicWorldGame {
         };
         self.draw_vaddr(r, header, 3, 3);
 
-        // Exact 3-circle layout verified from menu_difficulty oracle dump!
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 60, 140);
-        self.draw_vaddr(r, addr::ICON_EASY, 60, 140);
-        self.draw_vaddr(r, addr::LABEL_EASY, 60, 183);
-
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 180, 140);
-        self.draw_vaddr(r, addr::ICON_NORMAL, 180, 140);
-        self.draw_vaddr(r, addr::LABEL_NORMAL, 180, 183);
-
-        self.draw_vaddr(r, addr::CIRCLE_BTN, 120, 260);
-        self.draw_vaddr(r, addr::ICON_CRAZY, 120, 260);
-        self.draw_vaddr(r, addr::LABEL_HARD, 120, 303);
+        let icon_y_off = match self.anim_step {
+            0..=2 => 20,
+            3 => -20,
+            _ => 0,
+        };
+        let items = [
+            (60, 140, addr::ICON_EASY, addr::LABEL_EASY, 0usize),
+            (180, 140, addr::ICON_NORMAL, addr::LABEL_NORMAL, 1usize),
+            (120, 260, addr::ICON_CRAZY, addr::LABEL_HARD, 2usize),
+        ];
+        for (cx, cy, icon, label, d) in items {
+            self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
+            if self.save.is_diff_locked(self.play_mode, d) {
+                self.draw_vaddr(r, addr::PADLOCK, cx, cy);
+            } else {
+                self.draw_vaddr(r, icon, cx, cy + icon_y_off);
+                if self.anim_step >= 4 {
+                    self.draw_vaddr(r, label, cx, cy + 43);
+                }
+            }
+        }
     }
 
+    /// Exact Instructions (`0x05`, `0x13fbc`) — 5 animated demo pages + 6th "About" page!
     fn render_instructions(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
+        let total_pages = if self.inst_from_story { 5 } else { 6 };
         let white = r.pack_rgb(255, 255, 255);
-        let yellow = r.pack_rgb(255, 235, 60);
-        let purple = r.pack_rgb(92, 40, 188);
         let navy = r.pack_rgb(24, 10, 80);
-        let cyan = r.pack_rgb(0, 220, 255);
+        let cyan = r.pack_rgb(2, 174, 255);
+        let bcyan = r.pack_rgb(8, 255, 255);
 
         self.draw_vaddr(r, addr::MENU_HEADER_INSTRUCTION, 3, 3);
+        let card_purple = r.pack_rgb(79, 34, 198);
+        let card_shadow = r.pack_rgb(45, 16, 130);
+        r.fill_round_rect(4, 43, 232, 314, 10, card_purple);
+        r.fill_rect(10, 354, 220, 3, card_shadow);
+        self.draw_vaddr(r, addr::INST_TITLE_BAR, HALF_W, 55);
 
-        // Purple instruction card + original orange title bar (`INST_TITLE_BAR`)!
-        r.fill_rect(8, 43, 224, 305, purple);
-        r.draw_rect(8, 43, 224, 305, navy);
-        self.draw_vaddr(r, addr::INST_TITLE_BAR, 120, 55);
+        let titles = [
+            "TAP",
+            "CONSECUTIVE TAPS",
+            "DRAG",
+            "BONUS SCRATCH",
+            "HP GAUGE",
+            "ABOUT",
+        ];
+        r.draw_text_centered(HALF_W, 52, titles[self.inst_page.min(5)], navy, 1);
 
-        let titles = ["TAP", "CONSECUTIVE TAPS", "DRAG", "BONUS SCRATCH", "HP GAUGE"];
-        r.draw_text_centered(120, 52, titles[self.inst_page], navy, 1);
-
-        // Original Prev / Next arrow circles
         if self.inst_page > 0 {
             self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 16, 54);
             self.draw_vaddr(r, addr::LEFT_ARROW, 16, 54);
         }
-        if self.inst_page < 4 {
+        if self.inst_page + 1 < total_pages {
             self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 224, 54);
             self.draw_vaddr(r, addr::RIGHT_ARROW, 224, 54);
         }
 
-        // Authentic animated demonstrations matching inst_p1..p5 oracle dumps!
-        let cycle = ((self.state_time_ms % 1400.0) / 1400.0) as f32;
         match self.inst_page {
             0 => {
-                // Page 1: Flying Tuney jumping up to cyan target sparkle -> white flash!
-                let target_y = 128;
-                let inv = (1.0 - cycle).max(0.0);
-                let cur_y = target_y + (160.0 * inv * inv) as i32;
-                if cycle < 0.82 {
-                    let sp = self
-                        .assets
-                        .sparkle_frames
-                        .get(((self.state_time_ms / 60.0) as usize) % self.assets.sparkle_frames.len().max(1))
-                        .copied()
-                        .unwrap_or(0);
-                    self.draw_vaddr(r, sp, 120, target_y);
-                    let rad = 28 + (inv * 28.0) as i32;
-                    r.draw_circle(120, cur_y, rad, cyan);
-                    r.draw_circle(120, cur_y, rad + 1, cyan);
-                } else {
-                    r.fill_circle(120, target_y, 28, white);
-                }
-                let fidx = if cycle < 0.45 {
-                    8
-                } else if cycle < 0.82 {
-                    9 + (((cycle - 0.45) / 0.37) * 7.0) as usize
-                } else {
-                    16
-                };
-                let t_addr = self.assets.tuney_flight_frames.get(fidx).copied().unwrap_or(0);
-                self.draw_vaddr(r, t_addr, 120, cur_y);
-                if cycle >= 0.82 {
-                    self.draw_vaddr(r, addr::STYLUS_ICON, 134, target_y - 10);
-                    self.draw_vaddr(r, addr::TAG_TAP, 96, target_y - 28);
-                }
-                r.draw_text_centered(120, 260, "TAP WHEN TUNEY REACHES", white, 1);
-                r.draw_text_centered(120, 276, "THE SPARKLING TARGET!", yellow, 1);
-            }
-            1 => {
-                // Page 2: Consecutive Taps (Big -> Medium -> Small Yellow Tuney + Stylus + TAP!)
-                let stage = ((self.state_time_ms / 420.0) as usize) % 3;
-                let bank_idx = stage * 9 + 8;
-                r.fill_circle(120, 165, 36 - (stage as i32) * 5, white);
-                let t_addr = self.assets.big_tuney_frames.get(bank_idx).copied().unwrap_or(0);
-                self.draw_vaddr(r, t_addr, 120, 165);
-                self.draw_vaddr(r, addr::TAG_TAP, 98, 136);
-                self.draw_vaddr(r, addr::STYLUS_ICON, 136, 156);
-                r.draw_text_centered(120, 250, "TAP BIG TUNEY 3 TIMES", white, 1);
-                r.draw_text_centered(120, 266, "IN RAPID RHYTHM!", yellow, 1);
-            }
-            2 => {
-                // Page 3: Drag along 3-line dotted musical staff + Spiky Electric Star-Tuney!
-                for s in 0..=26 {
-                    let t = s as f32 / 26.0;
-                    let px = 56 + (t * 128.0) as i32;
-                    let py = 120 + (t * 110.0) as i32;
-                    for &off in &[-7, 0, 7] {
-                        if (s & 1) == 0 {
-                            r.fill_rect(px, py + off, 2, 2, white);
+                // Page 0: Tap (`0x134f0`, `step = (frame / 5) % 5`)
+                let step = (self.state_frame / 5) % 5;
+                match step {
+                    0 => {
+                        let va = self.assets.tuney_flight_frames.get(18).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H + 89);
+                        r.draw_circle(HALF_W, HALF_H + 89, 37, cyan);
+                    }
+                    1 | 2 => {
+                        let va = self.assets.tuney_flight_frames.get(22).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H);
+                        r.draw_circle(HALF_W, HALF_H, 36, bcyan);
+                        r.draw_circle(HALF_W, HALF_H, 34, cyan);
+                    }
+                    _ => {
+                        r.fill_circle(HALF_W, HALF_H - 89, 30, white);
+                        let va = self.assets.tuney_flight_frames.get(26).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H - 89);
+                        if step == 4 {
+                            self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W + 10, HALF_H - 89);
+                            self.draw_vaddr(r, addr::TAG_TAP, HALF_W - 20, HALF_H - 119);
                         }
                     }
                 }
-                self.draw_vaddr(r, addr::DRAG_TREBLE_CLEF, 48, 120);
-                let cx = 56 + (cycle * 128.0) as i32;
-                let cy = 120 + (cycle * 110.0) as i32;
-                r.draw_circle(cx, cy, 32, cyan);
-                r.draw_circle(cx, cy, 33, cyan);
-                let spiky = addr::DRAG_SPIKY_TUNEY[((self.state_time_ms / 90.0) as usize) % 2];
-                self.draw_vaddr(r, spiky, cx, cy);
-                self.draw_vaddr(r, addr::TAG_DRAG, cx - 10, cy - 30);
-                self.draw_vaddr(r, addr::STYLUS_ICON, cx + 14, cy - 8);
-                r.draw_text_centered(120, 264, "HOLD AND DRAG ALONG", white, 1);
-                r.draw_text_centered(120, 280, "THE MUSICAL STAFF!", yellow, 1);
+            }
+            1 => {
+                // Page 1: Consecutive Taps (`0x136fe`, `step = (frame / 5) % 7`)
+                let step = (self.state_frame / 5) % 7;
+                match step {
+                    0 => {
+                        let va = self.assets.big_tuney_frames.get(2).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H + 89);
+                        r.draw_circle(HALF_W, HALF_H + 89, 55, cyan);
+                    }
+                    1 | 2 => {
+                        r.fill_circle(HALF_W, HALF_H + 30, 48, white);
+                        let va = self.assets.big_tuney_frames.get(8).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H + 30);
+                        if step == 2 {
+                            self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W + 12, HALF_H + 30);
+                            self.draw_vaddr(r, addr::TAG_TAP, HALF_W - 20, HALF_H);
+                        }
+                    }
+                    3 | 4 => {
+                        r.fill_circle(HALF_W, HALF_H - 29, 40, white);
+                        let va = self.assets.big_tuney_frames.get(17).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H - 29);
+                        if step == 4 {
+                            self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W + 12, HALF_H - 29);
+                            self.draw_vaddr(r, addr::TAG_TAP, HALF_W - 20, HALF_H - 59);
+                        }
+                    }
+                    _ => {
+                        r.fill_circle(HALF_W, HALF_H - 88, 30, white);
+                        let va = self.assets.big_tuney_frames.get(26).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H - 88);
+                        if step == 6 {
+                            self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W + 12, HALF_H - 88);
+                            self.draw_vaddr(r, addr::TAG_TAP, HALF_W - 20, HALF_H - 118);
+                        }
+                    }
+                }
+            }
+            2 => {
+                // Page 2: Drag (`0x13874`, `step = (frame / 5) % 6`)
+                let x0 = SCREEN_WIDTH as i32 / 4; // 60
+                let y_top = HALF_H - 89; // 111
+                if let Some(&va0) = self.assets.drag_staff_frames.first() {
+                    self.draw_vaddr_flip(r, va0, x0 + 60, y_top + 60, 1);
+                }
+                if let Some(&va1) = self.assets.drag_staff_frames.get(1) {
+                    self.draw_vaddr(r, va1, x0 + 60, y_top + 61);
+                }
+                if let Some(&ar) = self.assets.drag_arrow_frames.first() {
+                    self.draw_vaddr(r, ar, x0 - 15, y_top);
+                }
+                let step = (self.state_frame / 5) % 6;
+                match step {
+                    0 => {
+                        let va = self.assets.tuney_flight_frames.get(18).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, x0, HALF_H + 89);
+                        r.draw_circle(x0, HALF_H + 89, 37, cyan);
+                    }
+                    1 => {
+                        let va = self.assets.tuney_flight_frames.get(22).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, x0, HALF_H);
+                        r.draw_circle(x0, HALF_H, 36, bcyan);
+                    }
+                    2 | 3 | 4 => {
+                        if step >= 3 {
+                            r.fill_circle(x0, y_top, 30, white);
+                        }
+                        let va = self.assets.tuney_flight_frames.get(26).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, x0, y_top);
+                        if step == 4 {
+                            self.draw_vaddr(r, addr::STYLUS_ICON, x0 + 12, y_top);
+                            self.draw_vaddr(r, addr::TAG_TAP, x0 - 20, y_top - 30);
+                        }
+                    }
+                    _ => {
+                        let dx = x0 + 60;
+                        let dy = y_top + 60;
+                        let blue = r.pack_rgb(0, 153, 255);
+                        for rad in 43..=46 {
+                            r.draw_circle(dx, dy, rad, blue);
+                        }
+                        self.draw_vaddr(r, addr::DRAG_SPIKY_TUNEY[1], dx, dy);
+                        self.draw_vaddr(r, addr::STYLUS_ICON, dx + 14, dy);
+                        self.draw_vaddr(r, addr::TAG_DRAG, dx - 16, dy - 30);
+                    }
+                }
             }
             3 => {
-                // Page 4: Bonus Scratch (Giant Inflating Light-Blue Balloon Tuney + Red Arrows!)
-                let inflate = ((self.state_time_ms / 320.0) as usize) % 5;
-                let spin = ((self.state_time_ms / 90.0) as usize) % 5;
-                let sf = self
-                    .assets
-                    .scratch_inflate_frames
-                    .get(inflate * 5 + spin)
-                    .copied()
-                    .unwrap_or(0);
-                let swing = (((self.state_time_ms / 180.0).sin()) * 36.0) as i32;
-                self.draw_vaddr(r, addr::DRAG_ARROW_RED, 58, 165);
-                self.draw_vaddr(r, addr::DRAG_ARROW_RED, 182, 165);
-                self.draw_vaddr(r, sf, 120, 165);
-                self.draw_vaddr(r, addr::TAG_DRAG, 76, 112);
-                self.draw_vaddr(r, addr::STYLUS_ICON, 120 + swing, 160);
-                r.draw_text_centered(120, 256, "RUB THE BLUE BALLOON", white, 1);
-                r.draw_text_centered(120, 272, "LEFT AND RIGHT!", yellow, 1);
+                // Page 3: Bonus Scratch (`0x13c1c`, `step = (frame / 5) % 5`)
+                let step = (self.state_frame / 5) % 5;
+                match step {
+                    0 => {
+                        let va = self.assets.scratch_pop_frames.first().copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H + 57);
+                        r.draw_circle(HALF_W, HALF_H + 57, 37, cyan);
+                    }
+                    1 | 2 => {
+                        r.fill_circle(HALF_W, HALF_H - 47, 30, white);
+                        let va = self.assets.scratch_inflate_frames.get(7).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H - 47);
+                        if step == 2 {
+                            self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W + 14, HALF_H - 47);
+                            self.draw_vaddr(r, addr::TAG_TAP, HALF_W - 20, HALF_H - 77);
+                        }
+                    }
+                    _ => {
+                        r.fill_circle(HALF_W, HALF_H - 47, 30, white);
+                        let fidx = (4 + (step as usize) * 3)
+                            .min(self.assets.scratch_inflate_frames.len().saturating_sub(1));
+                        let va = self.assets.scratch_inflate_frames.get(fidx).copied().unwrap_or(0);
+                        self.draw_vaddr(r, va, HALF_W, HALF_H - 47);
+                        self.draw_vaddr(r, addr::DRAG_ARROW_RED, HALF_W - 60, HALF_H - 47);
+                        self.draw_vaddr_flip(r, addr::DRAG_ARROW_RED, HALF_W + 60, HALF_H - 47, 1);
+                    }
+                }
+            }
+            4 => {
+                // Page 4: HP Gauge (`0x1348c -> 0x131ba`)
+                let step = ((self.state_frame / 5) % 15).min(10);
+                let hp = (400 - step * 40).max(0);
+                let bars = ((hp * 25 / 400) * 2) / 3;
+                self.draw_vaddr(r, addr::HP_DEMO_FRAME, HALF_W, 160);
+                for i in 0..bars {
+                    let bidx = ((i as usize) * self.assets.hp_bars_9.len() / 17)
+                        .min(self.assets.hp_bars_9.len().saturating_sub(1));
+                    let va = self.assets.hp_bars_9.get(bidx).copied().unwrap_or(addr::HP_BAR_SEGMENTS[0]);
+                    self.draw_vaddr(r, va, 53 + i * 8, 157);
+                }
+                let mood_idx = if bars == 0 {
+                    1
+                } else if bars < 7 {
+                    2
+                } else {
+                    3
+                };
+                if let Some(&mva) = self.assets.hp_demo_bars.get(mood_idx) {
+                    self.draw_vaddr(r, mva, 138, 194);
+                }
             }
             _ => {
-                // Page 5: HP Gauge (`HP_DEMO_FRAME` + `HP_TAG_OK`)
-                self.draw_vaddr(r, addr::HP_DEMO_FRAME, 120, 160);
-                let bars = 4 + (((self.state_time_ms / 180.0) as i32) % 16);
-                for i in 0..bars {
-                    let seg = addr::HP_BAR_SEGMENTS[(i / 5).min(3) as usize];
-                    self.draw_vaddr(r, seg, 53 + i * 8, 157);
+                // Page 5: About (`0x13468`, draws all 6 stacked sprites `ABOUT_6[0..5]` at `(cx, cy)`)
+                let about = self.assets.about_sprites.clone();
+                for va in about {
+                    self.draw_vaddr(r, va, HALF_W, HALF_H);
                 }
-                self.draw_vaddr(r, addr::HP_TAG_OK, 138, 194);
-                r.draw_text_centered(120, 240, "KEEP YOUR HP ABOVE 0", white, 1);
-                r.draw_text_centered(120, 256, "TO CLEAR THE STAGE!", yellow, 1);
-
-                // START button at bottom
-                self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 120, 378);
-                r.draw_text_outlined(120, 371, "START", white, navy, 2);
             }
         }
 
-        // Page indicator 1/5..5/5
-        r.draw_text_outlined(120, 332, &format!("{}/5", self.inst_page + 1), white, navy, 1);
+        if self.inst_page + 1 == total_pages {
+            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], HALF_W, 378);
+            r.draw_text_outlined(HALF_W, 371, "START", white, navy, 2);
+        }
+        r.draw_text_outlined(
+            HALF_W,
+            332,
+            &format!("{}/{}", self.inst_page + 1, total_pages),
+            white,
+            navy,
+            1,
+        );
     }
 
+    /// Exact Intro Orchestra + 9-Panel Comic (`0x12aea`).
     fn render_intro_cutscene(&mut self, r: &mut Renderer) {
-        if self.cutscene_phase == 0 {
+        let phase = self.state_frame / 3;
+        if phase < 65 {
             r.clear_rgb(0, 0, 24);
-            self.draw_vaddr(r, addr::CUTSCENE_SKY, 120, 0);
-            self.draw_vaddr(r, addr::CUTSCENE_STAGE, 120, 0);
-            let orch = if ((self.state_time_ms / 240.0) as u32) % 2 == 0 {
+            self.draw_vaddr(r, addr::CUTSCENE_SKY, HALF_W, 0);
+            self.draw_vaddr(r, addr::CUTSCENE_STAGE, HALF_W, 0);
+            let orch = if ((self.state_frame / 4) & 1) == 0 {
                 addr::CUTSCENE_ORCH_1
             } else {
                 addr::CUTSCENE_ORCH_2
             };
             self.draw_vaddr(r, orch, 83, 174);
-            self.draw_vaddr(r, addr::CUTSCENE_CONDUCTOR, 120, 336);
+            self.draw_vaddr(r, addr::CUTSCENE_CONDUCTOR, HALF_W, 336);
+            if phase >= 45 {
+                let c_beam = r.pack_rgb(0, 255, 204);
+                let c_core = r.pack_rgb(146, 240, 255);
+                r.fill_rect(HALF_W - 6, 0, 12, 316, c_beam);
+                r.fill_rect(HALF_W - 2, 0, 4, 316, c_core);
+                let elec = addr::ELECTROCUTE_DEATH[(self.state_frame as usize) & 1];
+                self.draw_vaddr(r, elec, HALF_W, 316);
+            }
+        } else if phase < 90 {
+            // Comic Page 1: panels 0..=3 (`0x13000`)
+            r.clear_rgb(0, 0, 0);
+            let shown = (((phase - 65) / 4) + 1).clamp(1, 4) as usize;
+            let panels = self.assets.intro_comic.clone();
+            for i in 0..shown.min(panels.len()) {
+                let (px, py) = INTRO_COMIC_POS[i];
+                self.draw_vaddr(r, panels[i], px, py);
+            }
         } else {
-            // Invasion dramatic flash scene (Prince Shutter emerging over Dark Moon!)
-            let flash = if self.state_time_ms < 250.0 { 1 } else { 3 };
-            r.set_brightness(flash);
-            r.clear_rgb(20, 6, 12);
-            let dark_moon = addr::WORLD_MAP_ISLANDS[3];
-            self.draw_vaddr(r, dark_moon, 120, 380);
-            self.draw_vaddr(r, addr::SHUTTER_DEFEAT, 120, 380);
-            r.set_brightness(3);
-            r.draw_text_outlined(
-                120,
-                320,
-                "MUSIC WORLD IS UNDER ATTACK!",
-                r.pack_rgb(255, 190, 60),
-                r.pack_rgb(20, 0, 0),
-                1,
-            );
+            // Comic Page 2: panels 4..=8 (`0x13096`)
+            r.clear_rgb(0, 0, 0);
+            let sub = phase - 90;
+            let shown = ((sub / 4) + 1).clamp(1, 5) as usize;
+            let panels = self.assets.intro_comic.clone();
+            for k in 0..shown {
+                let idx = 4 + k;
+                if idx >= panels.len() {
+                    break;
+                }
+                let (px, mut py) = INTRO_COMIC_POS[idx];
+                if sub >= 16 {
+                    let shift = ((sub - 16) * 3).min(15);
+                    if idx == 7 {
+                        py += shift;
+                    } else if idx == 8 {
+                        py -= shift;
+                    }
+                }
+                self.draw_vaddr(r, panels[idx], px, py);
+            }
         }
-        self.draw_vaddr(r, addr::SKIP_LABEL, 120, 383);
+        self.draw_vaddr(r, addr::SKIP_LABEL, HALF_W, 383);
     }
 
-    /// World Unlock & Grand Ending Orchestra Cutscenes (after defeating Boss stages 3, 6, 9, 10!).
+    /// Exact Boss Warning Rotating Siren (`0x112f2`) + Boss Pre-Battle Comic (`0x0fec4`)!
+    fn render_boss_intro(&mut self, r: &mut Renderer) {
+        r.clear_rgb(0, 0, 0);
+        if self.state_frame < 5 {
+            // Exact 5-frame Boss Warning Rotating Siren at (120, 200) + WARNING at (120, 116)
+            let s_idx = ((self.state_frame + 1) as usize) % 2;
+            self.draw_vaddr(r, addr::BOSS_SIREN_FRAMES[s_idx], HALF_W, HALF_H);
+            self.draw_vaddr(r, addr::BOSS_WARNING_TEXT, HALF_W, 116);
+        } else {
+            // Exact Comic-Panel Boss Reveal (`[5, 4, 4, 4]` panels, 1 per 7 frames)
+            let world = self.songs[self.selected_song].world.min(3);
+            let count = BOSS_COMIC_COUNTS[world];
+            let start = BOSS_COMIC_STARTS[world];
+            let shown = (((self.state_frame - 5) / 7) as usize).min(count);
+            let panels = self.assets.boss_comic_all.clone();
+            for k in 0..shown {
+                let idx = start + k;
+                if let Some(&va) = panels.get(idx) {
+                    let (px, py) = BOSS_COMIC_POS[idx];
+                    self.draw_vaddr(r, va, px, py);
+                }
+            }
+            if ((self.state_frame - 5) / 7) as usize > count {
+                self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 368);
+                self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 368);
+            } else {
+                self.draw_vaddr(r, addr::SKIP_LABEL, HALF_W, 383);
+            }
+        }
+    }
+
+    /// Grand Ending Orchestra + 15-Line Credits (`0x11d66`) & World Unlock Cutscenes.
     fn render_world_unlock_cutscene(&mut self, r: &mut Renderer) {
         let yellow = r.pack_rgb(255, 235, 60);
         let white = r.pack_rgb(255, 255, 255);
         let navy = r.pack_rgb(24, 10, 75);
-        let pulse = ((self.state_time_ms / 220.0) as usize) % 2;
+        let pulse = ((self.state_frame / 4) as usize) & 1;
 
         if self.unlock_cutscene_world == 4 {
-            // GRAND ENDING CELEBRATION after defeating Prince Shutter!
             r.clear_rgb(0, 0, 24);
-            self.draw_vaddr(r, addr::CUTSCENE_SKY, 120, 0);
-            self.draw_vaddr(r, addr::CUTSCENE_STAGE, 120, 0);
-            if !self.assets.fever_fan_frames.is_empty() {
-                let fi = ((self.state_time_ms / 110.0) as usize) % self.assets.fever_fan_frames.len();
-                let fan = self.assets.fever_fan_frames[fi];
-                self.draw_vaddr(r, fan, 120, 392);
-            }
-            let orch = if pulse == 0 { addr::CUTSCENE_ORCH_1 } else { addr::CUTSCENE_ORCH_2 };
+            self.draw_vaddr(r, addr::CUTSCENE_SKY, HALF_W, 0);
+            self.draw_vaddr(r, addr::CUTSCENE_STAGE, HALF_W, 0);
+            let orch = if pulse == 0 {
+                addr::CUTSCENE_ORCH_1
+            } else {
+                addr::CUTSCENE_ORCH_2
+            };
             self.draw_vaddr(r, orch, 83, 174);
-            self.draw_vaddr(r, addr::CUTSCENE_CONDUCTOR, 120, 336);
-            if !self.assets.fever_banner_frames.is_empty() {
-                let fi = ((self.state_time_ms / 160.0) as usize) % self.assets.fever_banner_frames.len();
-                let fb = self.assets.fever_banner_frames[fi];
-                self.draw_vaddr(r, fb, 120, 78);
+            self.draw_vaddr(r, addr::CUTSCENE_CONDUCTOR, HALF_W, 336);
+            // Scrolling 15-line credits (`RO_0x1cb40`)
+            let scroll = self.state_frame * 2;
+            for (i, line) in CREDITS_LINES.iter().enumerate() {
+                if line.is_empty() {
+                    continue;
+                }
+                let cy = 360 + (i as i32) * 18 - scroll;
+                if (-12..=380).contains(&cy) {
+                    let col = if i % 3 == 0 || i >= 13 { yellow } else { white };
+                    r.draw_text_outlined(HALF_W, cy, line, col, navy, 1);
+                }
             }
-            r.draw_text_outlined(120, 260, "PEACE RESTORED TO", yellow, navy, 1);
-            r.draw_text_outlined(120, 278, "MUSIC WORLD!", white, navy, 2);
-            r.draw_text_outlined(120, 304, "CRAZY MODE UNLOCKED!", yellow, navy, 1);
+            self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], SCREEN_WIDTH as i32 - 17, 383);
+            self.draw_vaddr(r, addr::BACK_ARROW, SCREEN_WIDTH as i32 - 17, 383);
         } else {
-            // World 2 / 3 / Final World Unlocked + Crying Defeated Boss!
             self.render_pink_stage_bg(r);
-            self.draw_vaddr(r, addr::MENU_BG, 120, 0);
+            self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
             let shake = if pulse == 0 { -3 } else { 3 };
             match self.unlock_cutscene_world {
                 1 => self.draw_vaddr(r, addr::FLOWERCULA_CRY, 120 + shake, 390),
                 2 => self.draw_vaddr(r, addr::KONGGA_HURT, 12 + shake, 60),
                 _ => self.draw_vaddr(r, addr::INVADER_HEAD_WRECKED, 120 + shake, 610),
             }
-            self.draw_vaddr(r, addr::LABEL_WORLD_OPENED, 120, 245);
+            self.draw_vaddr(r, addr::LABEL_WORLD_OPENED, HALF_W, 245);
             let world_name = match self.unlock_cutscene_world {
                 1 => "WORLD 2: JUNGLE",
                 2 => "WORLD 3: FUTURE CITY",
                 _ => "FINAL WORLD: DARK MOON",
             };
-            r.draw_text_outlined(120, 276, world_name, yellow, navy, 1);
-            self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], 120, 326);
+            r.draw_text_outlined(HALF_W, 276, world_name, yellow, navy, 1);
+            self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], HALF_W, 326);
+            self.draw_vaddr(r, addr::SKIP_LABEL, HALF_W, 383);
         }
-        self.draw_vaddr(r, addr::SKIP_LABEL, 120, 383);
     }
 
     fn render_world_map(&mut self, r: &mut Renderer) {
         self.render_pink_stage_bg(r);
-        self.draw_vaddr(r, addr::MENU_BG, 120, 0);
+        self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
         self.draw_vaddr(r, addr::MENU_HEADER_STORY, 3, 3);
 
-        // Exact ocean & 4 World islands from WORLD MAP oracle dump!
-        self.draw_vaddr(r, addr::WORLD_MAP_OCEAN, 120, 400);
+        self.draw_vaddr(r, addr::WORLD_MAP_OCEAN, HALF_W, 400);
         for &island in &addr::WORLD_MAP_ISLANDS {
-            self.draw_vaddr(r, island, 120, 400);
+            self.draw_vaddr(r, island, HALF_W, 400);
         }
 
-        // Player Tuney bouncing on the currently selected World island
         let song = self.songs[self.selected_song];
         let (tx, ty) = WORLD_TUNEY_POS[song.world.min(3)];
-        let bob = if ((self.state_time_ms / 240.0) as u32) % 2 == 0 { 0 } else { -4 };
+        let bob = if ((self.state_frame / 4) & 1) == 0 { 0 } else { -4 };
         self.draw_vaddr(r, addr::CROWD_TUNEY_BACK, tx, ty + bob);
 
-        // Stage selector banner at top
         let navy = r.pack_rgb(24, 10, 75);
         let white = r.pack_rgb(255, 255, 255);
         let yellow = r.pack_rgb(255, 235, 80);
@@ -1133,7 +1759,7 @@ impl MusicWorldGame {
         r.draw_text_outlined(24, 56, "<", yellow, navy, 2);
         r.draw_text_outlined(216, 56, ">", yellow, navy, 2);
         r.draw_text_centered(
-            120,
+            HALF_W,
             51,
             &format!(
                 "STAGE {:02}{}",
@@ -1143,22 +1769,47 @@ impl MusicWorldGame {
             cyan,
             1,
         );
-        r.draw_text_centered(120, 66, song.track.name(), white, 1);
+        r.draw_text_centered(HALF_W, 66, SONG_TITLES[song.index], white, 1);
 
-        // Back (17, 383) & Checkmark START (223, 383)
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 17, 383);
         self.draw_vaddr(r, addr::BACK_ARROW, 17, 383);
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 223, 383);
         self.draw_vaddr(r, addr::CHECK_ICON, 223, 383);
     }
 
+    /// Draw exact `76x76` clipped thumbnail (`0x12802`, `RO_0x1ce28`) at `(cx-38..cx+38, thumb_y..thumb_y+76)`.
+    fn render_song_thumbnail(&mut self, r: &mut Renderer, song_idx: usize, locked: bool) {
+        let frame_purple = r.pack_rgb(117, 58, 222);
+        r.fill_round_rect(HALF_W - 45, 77, 90, 90, 5, frame_purple);
+        r.clip = ClipRect {
+            x0: HALF_W - 38,
+            y0: 84,
+            x1: HALF_W + 38,
+            y1: 160,
+        };
+        if locked {
+            r.reset_clip();
+            self.draw_vaddr(r, addr::PADLOCK, HALF_W, 122);
+            return;
+        }
+        let va = if song_idx == 9 {
+            self.assets.tunnel_bgs.first().copied().unwrap_or(0)
+        } else {
+            let bg_idx = (song_idx - song_idx / 3 - usize::from(song_idx % 3 == 2)) % 6;
+            self.assets.level_bgs.get(bg_idx).copied().unwrap_or(0)
+        };
+        let (dx, dy) = addr::THUMB_CROP_OFFSETS[song_idx.min(9)];
+        self.draw_vaddr(r, va, 22 + dx, 84 + dy);
+        r.reset_clip();
+    }
+
+    /// Exact Song Select (`0x0f`, `0x125e6`): slide anim, 76x76 RO_0x1ce28 thumbnail, FreePlay locks!
     fn render_song_select(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         let white = r.pack_rgb(255, 255, 255);
-        let yellow = r.pack_rgb(255, 235, 60);
         let navy = r.pack_rgb(30, 15, 90);
-        let purple = r.pack_rgb(138, 76, 240);
-        let cyan = r.pack_rgb(90, 240, 255);
+        let name_fg = r.pack_rgb(0, 129, 0);
+        let name_sh = r.pack_rgb(0, 51, 0);
 
         let header = match self.play_mode {
             PlayMode::DjMode => addr::MENU_HEADER_DJ,
@@ -1168,145 +1819,110 @@ impl MusicWorldGame {
         };
         self.draw_vaddr(r, header, 3, 3);
 
-        // Ensure DJ Mode stays on one of the 6 non-boss songs
-        const DJ_SONGS: [usize; 6] = [0, 1, 3, 4, 6, 7];
-        if self.play_mode == PlayMode::DjMode && !DJ_SONGS.contains(&self.selected_song) {
-            self.selected_song = 0;
+        // Slide animation (`0x126b8`: 2 transitioning 156x156 cards)
+        if self.slide_timer > 0 {
+            self.draw_gloss_card(r, -54, HALF_H - 93, 156, 156);
+            self.draw_gloss_card(r, 138, HALF_H - 93, 156, 156);
+            return;
         }
-        let song = self.songs[self.selected_song];
 
-        // Peeking left & right glossy neighbor cards (oracle exact coords!)
-        let card_border = r.pack_rgb(76, 30, 165);
-        let card_gloss = r.pack_rgb(176, 134, 255);
-        let draw_gloss_card = |assets: &mut AssetBank, r: &mut Renderer, x0: i32, y0: i32, w: i32, h: i32| {
-            r.fill_rect(x0 + 2, y0 + 14, w - 4, h - 28, purple);
-            r.fill_rect(x0 + 14, y0 + 2, w - 28, h - 4, purple);
-            r.fill_rect(x0 + 14, y0 + 3, w - 28, 12, card_gloss);
-            r.fill_rect(x0 + 14, y0 + h - 14, w - 28, 10, card_border);
-            // Smooth white border edges (inset past rounded corners)
-            r.fill_rect(x0 + 14, y0, w - 28, 2, white);
-            r.fill_rect(x0 + 14, y0 + h - 2, w - 28, 2, white);
-            r.fill_rect(x0, y0 + 14, 2, h - 28, white);
-            r.fill_rect(x0 + w - 2, y0 + 14, 2, h - 28, white);
-            if let Some(spr) = assets.sprite(addr::CARD_CORNER_TOP) {
-                r.draw_sprite_ex(spr, x0, y0, false);
-                r.draw_sprite_ex(spr, x0 + w - 1, y0, true);
-            }
-            if let Some(spr) = assets.sprite(addr::CARD_CORNER_BOT) {
-                r.draw_sprite_ex(spr, x0, y0 + h - 22, false);
-                r.draw_sprite_ex(spr, x0 + w - 1, y0 + h - 22, true);
-            }
-        };
-        draw_gloss_card(&mut self.assets, r, -76, 131, 104, 104);
-        draw_gloss_card(&mut self.assets, r, 212, 131, 104, 104);
-        draw_gloss_card(&mut self.assets, r, 22, 56, 196, 228);
+        // Side peek cards + main 196x228 card (`0x12732`)
+        self.draw_gloss_card(r, -76, 131, 104, 104);
+        self.draw_gloss_card(r, 212, 131, 104, 104);
+        self.draw_gloss_card(r, 22, 56, 196, 228);
 
-        // Exact oracle-verified 84x84 level art / boss silhouette thumbnail inside (78..162, 78..162)!
-        r.fill_rect(74, 74, 92, 92, card_border);
-        r.clip = crate::renderer::ClipRect { x0: 78, y0: 78, x1: 162, y1: 162 };
-        let (thumb_vaddr, tx, ty) = addr::SONG_THUMBNAILS[song.index.min(9)];
-        self.draw_vaddr(r, thumb_vaddr, tx, ty);
-        r.reset_clip();
+        let song_idx = self.selected_song.min(9);
+        let locked = self
+            .save
+            .is_song_locked(self.play_mode, self.selected_diff as usize, song_idx);
+        self.render_song_thumbnail(r, song_idx, locked);
 
-        // Song index badge ("1/6" in DJ Mode, "3/10" in FreePlay/Crazy) at bottom-right of thumbnail
         let (disp_idx, disp_total) = if self.play_mode == PlayMode::DjMode {
-            let pos = DJ_SONGS.iter().position(|&s| s == song.index).unwrap_or(0);
+            let pos = DJ_SONGS.iter().position(|&s| s == song_idx).unwrap_or(0);
             (pos + 1, 6)
         } else {
-            (song.index + 1, 10)
+            (song_idx + 1, 10)
         };
         r.draw_text_outlined(144, 152, &format!("{}/{}", disp_idx, disp_total), white, navy, 1);
 
-        // Song name in yellow with dark outline
-        r.draw_text_outlined(120, 172, song.track.name(), yellow, navy, 1);
+        // Song name with exact shadow (`RGB(0,51,0)`) + foreground (`RGB(0,129,0)`)
+        let title = SONG_TITLES[song_idx];
+        r.draw_text_centered(HALF_W - 1, 171, title, name_sh, 1);
+        r.draw_text_centered(HALF_W + 1, 173, title, name_sh, 1);
+        r.draw_text_centered(HALF_W, 172, title, name_fg, 1);
 
-        let best = match self.play_mode {
-            PlayMode::DjMode => self.save.dj_scores[song.index][self.selected_diff as usize],
-            PlayMode::Crazy => self.save.crazy_scores[song.index],
-            _ => self.save.high_scores[song.index][self.selected_diff as usize],
-        };
-        let rank_idx = if best >= 50000 {
-            0
-        } else if best >= 35000 {
-            1
-        } else if best >= 22000 {
-            2
-        } else if best >= 12000 {
-            3
-        } else if best >= 6000 {
-            4
-        } else if best > 0 {
-            5
+        let rec = self
+            .save
+            .record(self.play_mode, self.selected_diff as usize, song_idx);
+        let rank_idx = if rec.high_score == 0 {
+            6
         } else {
-            6 // F
+            (rec.rank as usize).min(6)
         };
-        // Exact oracle Rank & Score layout!
         self.draw_vaddr(r, addr::LABEL_RANK, 41, 191);
         if let Some(&rspr) = self.assets.rank_mini.get(rank_idx) {
             self.draw_vaddr(r, rspr, 180, 190);
         }
         self.draw_vaddr(r, addr::LABEL_SCORE, 41, 218);
-        let score_str = best.to_string();
-        let mut sx = 199;
-        for b in score_str.bytes().rev() {
-            let d = (b - b'0') as usize;
-            let ds = self.assets.score_digits[d];
-            self.draw_vaddr(r, ds, sx, 220);
-            sx -= 13;
-        }
-        let _ = cyan;
+        self.draw_right_aligned_digits(r, rec.high_score, 199, 220);
 
-        // Original Left / Right arrow buttons
+        // Left / Right arrows
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 22, 182);
         self.draw_vaddr(r, addr::LEFT_ARROW, 22, 182);
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 218, 182);
         self.draw_vaddr(r, addr::RIGHT_ARROW, 218, 182);
 
-        // Original glossy START button at (120, 343)
-        self.draw_vaddr(r, addr::START_PILL_BG, 120, 343);
-        self.draw_vaddr(r, addr::START_PILL_LABEL, 120, 343);
+        if !locked {
+            self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 343);
+            self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 343);
+        }
     }
 
+    fn draw_right_aligned_digits(&mut self, r: &mut Renderer, value: u32, mut rx: i32, y: i32) {
+        let s = value.to_string();
+        for b in s.bytes().rev() {
+            let d = (b - b'0') as usize;
+            let ds = self.assets.score_digits[d];
+            if let Some(spr) = self.assets.sprite(ds) {
+                let w = spr.width as i32;
+                rx -= w;
+                r.draw_sprite(spr, rx + spr.anchor_x as i32, y + spr.anchor_y as i32);
+            }
+        }
+    }
+
+    /// Exact JukeBox (`0x11`, `0x14202`) with thumbnail + progress bar + equalizer!
     fn render_jukebox(&mut self, r: &mut Renderer) {
-        // Exact 1:1 layout matching `10_stage1_start.png` JukeBox oracle dump!
         self.render_menu_bg_and_back(r);
         let white = r.pack_rgb(255, 255, 255);
         let yellow = r.pack_rgb(255, 220, 40);
-        let card_purple = r.pack_rgb(138, 76, 240);
         let eq_purple = r.pack_rgb(92, 34, 198);
         let navy = r.pack_rgb(30, 15, 90);
+        let cyan = r.pack_rgb(0, 220, 255);
 
         self.draw_vaddr(r, addr::MENU_HEADER_JUKEBOX, 3, 3);
-
-        // Main rounded purple JukeBox card
-        r.fill_rect(22, 56, 196, 224, card_purple);
-        r.draw_rect(22, 56, 196, 224, white);
-
-        // Album art preview thumbnail (real level BG clipped inside 80x80)
-        r.fill_rect(80, 82, 80, 80, navy);
-        if !self.assets.level_bgs.is_empty() {
-            r.clip = crate::renderer::ClipRect { x0: 82, y0: 84, x1: 158, y1: 160 };
-            let bg = self.assets.level_bgs[self.jukebox_idx % self.assets.level_bgs.len()];
-            self.draw_vaddr(r, bg, 0, -40);
-            r.reset_clip();
+        if self.slide_timer > 0 {
+            self.draw_gloss_card(r, -54, HALF_H - 93, 156, 156);
+            self.draw_gloss_card(r, 138, HALF_H - 93, 156, 156);
+            return;
         }
-        r.draw_rect(80, 82, 80, 80, white);
-        r.draw_text_outlined(
-            142,
-            150,
-            &format!("{}/{}", self.jukebox_idx + 1, MidiTrack::ALL.len()),
-            white,
-            navy,
-            1,
-        );
+        self.draw_gloss_card(r, 22, 56, 196, 228);
 
-        let track = MidiTrack::ALL[self.jukebox_idx];
-        r.draw_text_centered(120, 174, track.name(), yellow, 1);
+        let idx = self.jukebox_idx.min(9);
+        self.render_song_thumbnail(r, idx, false);
+        r.draw_text_outlined(144, 152, &format!("{}/10", idx + 1), white, navy, 1);
+        r.draw_text_centered(HALF_W, 172, SONG_TITLES[idx], yellow, 1);
 
-        // 10-bar Equalizer panel (`EQ_BAR_WHITE` / `EQ_BAR_YELLOW`)
-        r.fill_rect(38, 192, 164, 66, eq_purple);
+        // Progress bar (`0x14500..0x147d0`)
+        let dur = (self.songs[idx].duration_ms as f64).max(1.0);
+        let prog_w = ((self.jukebox_elapsed_ms / dur).clamp(0.0, 1.0) * 164.0) as i32;
+        r.fill_rect(38, 188, 164, 6, navy);
+        r.fill_rect(38, 188, prog_w, 6, cyan);
+
+        // 10-bar Equalizer panel
+        r.fill_rect(38, 198, 164, 64, eq_purple);
         for col in 0..10i32 {
-            let phase = (self.state_time_ms / 110.0) + (col as f64) * 0.7;
+            let phase = (self.state_frame as f64) * 0.45 + (col as f64) * 0.7;
             let bar_h = if self.jukebox_playing {
                 1 + ((phase.sin().abs() * 7.0) as i32)
             } else {
@@ -1314,18 +1930,21 @@ impl MusicWorldGame {
             };
             let x = 51 + col * 14;
             for b in 0..bar_h {
-                let y = 248 - b * 6;
-                let spr = if b == bar_h - 1 { addr::EQ_BAR_WHITE } else { addr::EQ_BAR_YELLOW };
+                let y = 252 - b * 6;
+                let spr = if b == bar_h - 1 {
+                    addr::EQ_BAR_WHITE
+                } else {
+                    addr::EQ_BAR_YELLOW
+                };
                 self.draw_vaddr(r, spr, x, y);
             }
         }
 
-        // Original Prev (63, 306), Big Play/Pause (120, 322), Next (177, 306) controls!
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 63, 306);
         self.draw_vaddr(r, addr::PREV_TRACK_ICON, 63, 306);
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 177, 306);
         self.draw_vaddr(r, addr::NEXT_TRACK_ICON, 177, 306);
-        self.draw_vaddr(r, addr::BIG_CIRCLE_BTN, 120, 322);
+        self.draw_vaddr(r, addr::BIG_CIRCLE_BTN, HALF_W, 322);
         self.draw_vaddr(
             r,
             if self.jukebox_playing {
@@ -1333,138 +1952,312 @@ impl MusicWorldGame {
             } else {
                 addr::PLAY_TRIANGLE_ICON
             },
-            120,
+            HALF_W,
             322,
         );
     }
 
+    /// Exact Settings (`0x04`, `0x15150`) using authentic Com2uS ON/OFF sprites, slider track & orb knob!
     fn render_settings(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         let white = r.pack_rgb(255, 255, 255);
-        let orange = r.pack_rgb(255, 180, 40);
-        let card_purple = r.pack_rgb(106, 48, 212);
-        let track_navy = r.pack_rgb(36, 12, 96);
+        let dark_purple = r.pack_rgb(80, 44, 178);
+        let hi_purple = r.pack_rgb(162, 72, 255);
+        let navy = r.pack_rgb(36, 12, 96);
 
         self.draw_vaddr(r, addr::MENU_HEADER_SETTINGS, 3, 3);
+        let bars = self.assets.settings_bars.clone();
+        let knob_va = self.assets.btn_bg_40.get(23).copied().unwrap_or(0);
 
-        // Volume card with original LABEL_VOLUME sprite + orange knob slider
-        r.fill_rect(10, 96, 220, 74, card_purple);
-        r.draw_rect(10, 96, 220, 74, white);
-        self.draw_vaddr(r, addr::LABEL_VOLUME, 60, 114);
-        r.fill_rect(26, 138, 188, 6, track_navy);
-        let vol_x = 26 + ((self.volume as i32) * 188) / 7;
-        r.fill_circle(vol_x, 141, 9, white);
-        r.fill_circle(vol_x, 141, 7, orange);
-        r.draw_text_centered(120, 155, &format!("{} / 7", self.volume), white, 1);
-
-        // Note Sync card with original LABEL_NOTE_SYNC sprite + 5-step orange knob slider
-        r.fill_rect(10, 186, 220, 74, card_purple);
-        r.draw_rect(10, 186, 220, 74, white);
-        self.draw_vaddr(r, addr::LABEL_NOTE_SYNC, 72, 204);
-        r.fill_rect(26, 228, 188, 6, track_navy);
-        for s in 0..5i32 {
-            let sx = 26 + (s * 188) / 4;
-            r.fill_circle(sx, 231, 4, track_navy);
+        // Row 1: Vibration (`y = 75`, `236x76` when selected, `226x66` collapsed)
+        let y1 = 75;
+        if self.settings_sel_row == 1 {
+            r.fill_round_rect(2, y1, 236, 76, 10, white);
+            r.fill_round_rect(6, y1 + 4, 228, 68, 8, hi_purple);
+        } else {
+            r.fill_round_rect(7, y1, 226, 66, 8, dark_purple);
         }
-        let sync_x = 26 + ((self.save.sync_idx.min(4) as i32) * 188) / 4;
-        r.fill_circle(sync_x, 231, 9, white);
-        r.fill_circle(sync_x, 231, 7, orange);
-        let ms = self.sync_offset_ms();
-        let sign = if ms > 0 { "+" } else { "" };
-        r.draw_text_centered(120, 245, &format!("{}{} MS", sign, ms), white, 1);
+        self.draw_vaddr(r, addr::LABEL_VIBRATION, 10, y1 + 6);
+        let on_spr = bars.get(if self.save.vibration { 3 } else { 4 }).copied().unwrap_or(0);
+        let off_spr = bars.get(if !self.save.vibration { 5 } else { 6 }).copied().unwrap_or(0);
+        self.draw_vaddr(r, on_spr, 36, y1 + 31);
+        self.draw_vaddr(r, off_spr, 140, y1 + 31);
+
+        // Row 2: Note Sync (`y = 154`)
+        let y2 = 154;
+        if self.settings_sel_row == 2 {
+            r.fill_round_rect(2, y2, 236, 76, 10, white);
+            r.fill_round_rect(6, y2 + 4, 228, 68, 8, hi_purple);
+        } else {
+            r.fill_round_rect(7, y2, 226, 66, 8, dark_purple);
+        }
+        self.draw_vaddr(r, addr::LABEL_NOTE_SYNC, 12, y2 + 4);
+        if let Some(&bar_va) = bars.first() {
+            self.draw_vaddr(r, bar_va, 12, y2 + 27);
+        }
+        let kx2 = 21 + (self.save.note_sync_idx.min(4) as i32) * 49;
+        self.draw_vaddr(r, knob_va, kx2, y2 + 37);
+        for (i, lbl) in ["-2", "-1", "0", "+1", "+2"].iter().enumerate() {
+            r.draw_text_outlined(21 + (i as i32) * 49, y2 + 53, lbl, white, navy, 1);
+        }
+
+        // Row 3: Sound Sync (`y = 224`)
+        let y3 = 224;
+        if self.settings_sel_row == 3 {
+            r.fill_round_rect(2, y3, 236, 76, 10, white);
+            r.fill_round_rect(6, y3 + 4, 228, 68, 8, hi_purple);
+        } else {
+            r.fill_round_rect(7, y3, 226, 66, 8, dark_purple);
+        }
+        self.draw_vaddr(r, addr::LABEL_SOUND_SYNC, 12, y3 + 4);
+        if let Some(&bar_va) = bars.first() {
+            self.draw_vaddr(r, bar_va, 12, y3 + 27);
+        }
+        let kx3 = 21 + (self.save.sound_sync_idx.min(4) as i32) * 49;
+        self.draw_vaddr(r, knob_va, kx3, y3 + 37);
+        for (i, lbl) in ["-400", "-200", "0", "+200", "+400"].iter().enumerate() {
+            r.draw_text_outlined(21 + (i as i32) * 49, y3 + 53, lbl, white, navy, 1);
+        }
     }
 
+    /// High Scores Step 1: Mode Select (`0x07`).
+    fn render_hs_mode(&mut self, r: &mut Renderer) {
+        self.render_menu_bg_and_back(r);
+        self.draw_vaddr(r, addr::MENU_HEADER_HIGHSCORE, 3, 3);
+        let items = [
+            (60, 140, addr::ICON_FREEPLAY, addr::LABEL_FREEPLAY),
+            (180, 140, addr::ICON_DJ, addr::LABEL_DJ),
+            (120, 260, addr::ICON_CRAZY, addr::LABEL_CRAZY),
+        ];
+        for (cx, cy, icon, label) in items {
+            self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
+            self.draw_vaddr(r, icon, cx, cy);
+            self.draw_vaddr(r, label, cx, cy + 43);
+        }
+    }
+
+    /// High Scores Step 2: Difficulty Select (`0x08`).
+    fn render_hs_diff(&mut self, r: &mut Renderer) {
+        self.render_menu_bg_and_back(r);
+        self.draw_vaddr(r, addr::MENU_HEADER_HIGHSCORE, 3, 3);
+        let items = [
+            (60, 140, addr::ICON_EASY, addr::LABEL_EASY),
+            (180, 140, addr::ICON_NORMAL, addr::LABEL_NORMAL),
+            (120, 260, addr::ICON_CRAZY, addr::LABEL_HARD),
+        ];
+        for (cx, cy, icon, label) in items {
+            self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
+            self.draw_vaddr(r, icon, cx, cy);
+            self.draw_vaddr(r, label, cx, cy + 43);
+        }
+    }
+
+    /// High Scores Step 3: Carousel Card with Full Breakdown (`0x06`, `0x1559c`).
     fn render_high_score(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         let white = r.pack_rgb(255, 255, 255);
-        let navy = r.pack_rgb(48, 22, 128);
-        let cyan = r.pack_rgb(90, 240, 255);
+        let yellow = r.pack_rgb(255, 235, 60);
+        let navy = r.pack_rgb(30, 15, 90);
 
         self.draw_vaddr(r, addr::MENU_HEADER_HIGHSCORE, 3, 3);
-        r.fill_rect(12, 56, 216, 298, navy);
-        r.draw_rect(12, 56, 216, 298, white);
-        for (i, song) in self.songs.iter().enumerate() {
-            let y = 64 + (i as i32) * 28;
-            let best = *self.save.high_scores[i].iter().max().unwrap_or(&0);
-            let dj_best = *self.save.dj_scores[i].iter().max().unwrap_or(&0);
-            r.draw_text(20, y, &format!("{:02}. {}", i + 1, song.track.name()), cyan, 1);
-            r.draw_text(20, y + 10, &format!("STD:{}  DJ:{}", best, dj_best), white, 1);
+        if self.slide_timer > 0 {
+            self.draw_gloss_card(r, -54, HALF_H - 93, 156, 156);
+            self.draw_gloss_card(r, 138, HALF_H - 93, 156, 156);
+            return;
+        }
+        self.draw_gloss_card(r, -76, 131, 104, 104);
+        self.draw_gloss_card(r, 212, 131, 104, 104);
+        self.draw_gloss_card(r, 23, 45, 195, 310);
+
+        let song_idx = self.hs_song.min(9);
+        self.render_song_thumbnail(r, song_idx, false);
+        r.draw_text_outlined(HALF_W, 170, SONG_TITLES[song_idx], yellow, navy, 1);
+
+        let rec = self
+            .save
+            .record(self.hs_mode, self.hs_diff as usize, song_idx);
+        let rank_idx = if rec.high_score == 0 {
+            6
+        } else {
+            (rec.rank as usize).min(6)
+        };
+        self.draw_vaddr(r, addr::LABEL_RANK, 41, 192);
+        if let Some(&rspr) = self.assets.rank_mini.get(rank_idx) {
+            self.draw_vaddr(r, rspr, 180, 191);
+        }
+        self.draw_vaddr(r, addr::LABEL_SCORE, 41, 216);
+        self.draw_right_aligned_digits(r, rec.high_score, 199, 218);
+
+        self.draw_vaddr(r, addr::LABEL_PERFECT, 41, 246);
+        self.draw_right_aligned_digits(r, rec.stat1, 199, 248);
+
+        self.draw_vaddr(r, addr::LABEL_GOOD, 41, 272);
+        self.draw_right_aligned_digits(r, rec.stat0, 199, 274);
+
+        self.draw_vaddr(r, addr::LABEL_COMBO, 41, 298);
+        self.draw_right_aligned_digits(r, rec.stat2, 199, 300);
+
+        self.draw_vaddr(r, addr::LABEL_MAX_COMBO, 41, 324);
+        self.draw_right_aligned_digits(r, rec.stat3, 199, 326);
+
+        self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 22, 182);
+        self.draw_vaddr(r, addr::LEFT_ARROW, 22, 182);
+        self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 218, 182);
+        self.draw_vaddr(r, addr::RIGHT_ARROW, 218, 182);
+        let _ = white;
+    }
+
+    fn render_gameplay_and_pause(&mut self, r: &mut Renderer) {
+        if let Some(sess) = &self.session {
+            sess.render(r, &mut self.assets);
+            if sess.paused {
+                // Exact Pause Overlay (`0x0b`, `0x17a48`: PAUSE header + 4 buttons)
+                let white = r.pack_rgb(255, 255, 255);
+                let navy = r.pack_rgb(24, 10, 80);
+                self.draw_vaddr(r, addr::PAUSE_HEADER, HALF_W, 106);
+                let labels = ["RESUME", "INSTRUCTION", "SETTINGS", "MAIN MENU"];
+                for (i, lbl) in labels.iter().enumerate() {
+                    let cy = 150 + (i as i32) * 40;
+                    self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], HALF_W, cy);
+                    r.draw_text_outlined(HALF_W, cy - 4, lbl, white, navy, 1);
+                }
+            }
         }
     }
 
+    /// Exact Result (`0x0a/2`, `0xed32`) & Game Over (`0x0a/3`, `0xa6e2`)!
     fn render_result(&mut self, r: &mut Renderer) {
-        self.render_menu_bg_and_back(r);
-        let Some(sess) = self.session.as_ref() else {
+        let Some(res) = self.last_result else {
             return;
         };
-        let cleared = sess.cleared;
-        let score = sess.score;
-        let max_combo = sess.max_combo;
-        let perfect = sess.perfect;
-        let great = sess.great;
-        let good = sess.good;
-        let miss = sess.miss;
-        let song_name = sess.chart.song.track.name();
-
         let white = r.pack_rgb(255, 255, 255);
-        let yellow = r.pack_rgb(255, 235, 60);
-        let navy = r.pack_rgb(48, 22, 128);
-        let cyan = r.pack_rgb(90, 240, 255);
-        let pulse = ((self.state_time_ms / 240.0) as usize) % 2;
+        let navy = r.pack_rgb(24, 10, 80);
 
-        if !cleared {
-            // Original GAME OVER screen with giant glowing blue GAME + OVER & crying Tuney!
-            self.draw_vaddr(r, addr::GAME_OVER_LEFT, 120, 74);
-            self.draw_vaddr(r, addr::GAME_OVER_RIGHT, 120, 124);
-            self.draw_vaddr(r, addr::RESULT_CRY_TUNEY[pulse], 120, 200);
-            self.draw_vaddr(r, addr::RETRY_LABEL, 120, 258);
-        } else {
-            // Stage Clear card with original Score / Max Combo / Perfect / Good / Rank labels + Stamp Badge!
-            r.fill_rect(14, 52, 212, 220, navy);
-            r.draw_rect(14, 52, 212, 220, white);
-            r.draw_text_centered(120, 62, song_name, cyan, 1);
-
-            self.draw_vaddr(r, addr::LABEL_SCORE, 62, 92);
-            r.draw_text(112, 88, &score.to_string(), yellow, 2);
-
-            self.draw_vaddr(r, addr::LABEL_MAX_COMBO, 64, 122);
-            r.draw_text(132, 118, &max_combo.to_string(), white, 1);
-
-            self.draw_vaddr(r, addr::LABEL_PERFECT, 56, 146);
-            r.draw_text(110, 142, &perfect.to_string(), cyan, 1);
-
-            self.draw_vaddr(r, addr::LABEL_GOOD, 52, 170);
-            r.draw_text(110, 166, &(great + good).to_string(), yellow, 1);
-
-            r.draw_text(28, 190, &format!("MISS: {}", miss), r.pack_rgb(255, 100, 110), 1);
-
-            // Original Stamp Rank Badge (S=0, A=1, B=2, C=3, D=4, E=5, F=6)
-            let total = (perfect + great + good + miss).max(1);
-            let acc = (perfect * 100 + great * 75 + good * 40) / total;
-            let rank_idx = if acc >= 92 {
-                0
-            } else if acc >= 82 {
-                1
-            } else if acc >= 70 {
-                2
-            } else if acc >= 55 {
-                3
-            } else if acc >= 40 {
-                4
-            } else {
-                5
-            };
-            self.draw_vaddr(r, addr::LABEL_RANK, 174, 142);
-            if let Some(&rspr) = self.assets.rank_big.get(rank_idx) {
-                self.draw_vaddr(r, rspr, 178, 186);
+        if !res.cleared {
+            // Exact Game Over (`0xa6e2..0xab60`)
+            if self.state_frame < 4 {
+                if let Some(sess) = &self.session {
+                    sess.render(r, &mut self.assets);
+                }
+                let k = (4 - self.state_frame).max(1);
+                let bar_h = (SCREEN_HEIGHT as i32) / (k * k);
+                let black = r.pack_rgb(0, 0, 0);
+                r.fill_rect(0, 0, SCREEN_WIDTH as i32, bar_h, black);
+                r.fill_rect(
+                    0,
+                    SCREEN_HEIGHT as i32 - bar_h,
+                    SCREEN_WIDTH as i32,
+                    bar_h,
+                    black,
+                );
+                return;
             }
-            self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], 72, 236);
+            r.clear_rgb(0, 0, 0);
+            let go = self.assets.gameover_sprites.clone();
+            let spot_idx = if self.state_frame == 6 { 2 } else { 3 };
+            if let Some(&sp) = go.get(spot_idx) {
+                self.draw_vaddr_flip(r, sp, HALF_W, 230, 0);
+                self.draw_vaddr_flip(r, sp, HALF_W, 230, 1);
+            }
+            if let Some(&cont) = go.get(9) {
+                self.draw_vaddr(r, cont, HALF_W, 310);
+            }
+            let cry_idx = 5 + ((self.state_frame as usize) & 1);
+            if let Some(&cry) = go.get(cry_idx) {
+                self.draw_vaddr(r, cry, HALF_W, 220);
+            }
+            let off = if self.state_frame < 8 {
+                GAMEOVER_BOUNCE[(self.state_frame - 4).clamp(0, 3) as usize]
+            } else {
+                (self.state_frame & 1) * 4
+            };
+            self.draw_vaddr(r, addr::GAME_OVER_LEFT, HALF_W, 100 - off);
+            self.draw_vaddr(r, addr::GAME_OVER_RIGHT, HALF_W, 100 + off);
+
+            // Retry (left) & Main Menu (right)
+            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 64, 340);
+            self.draw_vaddr(r, addr::LABEL_RESTART, 64, 340);
+            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 176, 340);
+            self.draw_vaddr(r, addr::LABEL_MAIN_MENU, 176, 340);
+            return;
         }
 
-        self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 120, 305);
-        self.draw_vaddr(r, addr::LABEL_RESTART, 120, 305);
+        // Stage Clear (`0xed32`): 24-frame happy celebration, then Result Card + animated Accuracy!
+        self.render_pink_stage_bg(r);
+        self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
+        let pulse = ((self.state_frame / 4) as usize) & 1;
 
-        self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 120, 350);
-        self.draw_vaddr(r, addr::LABEL_CONTINUE, 120, 350);
+        if self.state_frame < 24 {
+            self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], HALF_W, 240);
+            return;
+        }
+
+        let sub = self.state_frame - 24;
+        let bounce_y = match sub {
+            17 => 5,
+            18 => -10,
+            _ => 0,
+        };
+        let box_y = 56 + bounce_y;
+        self.draw_gloss_card(r, 12, box_y, 216, 266);
+        if let Some(&hdr) = self.assets.pause_hdrs.first() {
+            self.draw_vaddr(r, hdr, HALF_W, box_y + 3);
+        }
+
+        // Rows 0..3 (`Perfect`, `Good`, `Combo`, `Max Combo`)
+        self.draw_vaddr(r, addr::LABEL_GOOD, 26, box_y + 40);
+        self.draw_right_aligned_digits(r, res.great_good, 214, box_y + 42);
+
+        self.draw_vaddr(r, addr::LABEL_PERFECT, 26, box_y + 66);
+        self.draw_right_aligned_digits(r, res.perfect, 214, box_y + 68);
+
+        self.draw_vaddr(r, addr::LABEL_COMBO, 26, box_y + 92);
+        self.draw_right_aligned_digits(r, res.total_hit_combo_pts, 214, box_y + 94);
+
+        self.draw_vaddr(r, addr::LABEL_MAX_COMBO, 26, box_y + 118);
+        self.draw_right_aligned_digits(r, res.max_combo, 214, box_y + 120);
+
+        // White divider (`209x3`)
+        r.fill_rect(16, box_y + 144, 209, 3, white);
+
+        // Score
+        self.draw_vaddr(r, addr::LABEL_SCORE, 26, box_y + 158);
+        self.draw_right_aligned_digits(r, res.score, 214, box_y + 160);
+
+        // Animated Accuracy % count-up (`sub = 6..15`)
+        let shown_acc = if sub < 6 {
+            0
+        } else {
+            (res.accuracy_pct * ((sub.min(15) - 5) as u32)) / 10
+        };
+        r.draw_text(26, box_y + 190, "ACCURACY", white, 1);
+        r.draw_text_outlined(
+            188,
+            box_y + 188,
+            &format!("{}%", shown_acc),
+            r.pack_rgb(255, 235, 60),
+            navy,
+            2,
+        );
+
+        // Big Rank Stamp at `sub >= 15`
+        if sub >= 15 {
+            self.draw_vaddr(r, addr::LABEL_RANK, 72, box_y + 236);
+            if let Some(&rspr) = self.assets.rank_big.get((res.rank as usize).min(6)) {
+                let blend = if sub == 15 {
+                    BlendMode::Src50Dst50
+                } else {
+                    BlendMode::Opaque
+                };
+                if let Some(spr) = self.assets.sprite(rspr) {
+                    r.draw_image_ex(spr, 168, box_y + 236, 0, blend, false);
+                }
+            }
+            // Bottom buttons: left = Next / Song Select, right = Retry
+            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 64, 368);
+            self.draw_vaddr(r, addr::LABEL_CONTINUE, 64, 368);
+            self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], 176, 368);
+            self.draw_vaddr(r, addr::LABEL_RESTART, 176, 368);
+        }
     }
 }
