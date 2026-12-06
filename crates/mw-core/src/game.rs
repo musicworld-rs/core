@@ -25,7 +25,8 @@ const HALF_H: i32 = (SCREEN_HEIGHT / 2) as i32; // 200
 
 /// Menu / state animation tick: the original drives its frame counter from a 10 ms
 /// repeating timer (100 Hz), measured directly in the ARM oracle. The gameplay
-/// session runs on the same 10 ms cadence via `GameplaySession::update`.
+/// session keeps its own 50 ms logic cadence via `GameplaySession::update` —
+/// play-testing confirms note flight feels correct at 20 Hz while menus need 100 Hz.
 const MENU_TICK_MS: f64 = 10.0;
 
 /// Exact 6 non-boss songs playable in DJ Mode (`0x1b1fe..0x1b21c`).

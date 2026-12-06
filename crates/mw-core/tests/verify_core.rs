@@ -194,12 +194,10 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     assert_eq!(sess.score, 100);
     assert_eq!(sess.display_hp, 200);
 
-    // Step until first Tap Tuney spawns in slots 10..55.
-    // Bounds are elapsed-based: at 100 Hz (10 ms/tick) each tick covers 1 cs of song
-    // time instead of 5 cs, so search windows are scaled x5 vs the old 50 ms cadence.
+    // Step until first Tap Tuney spawns in slots 10..55
     let mut tap_slot = None;
     let mut cmds = Vec::new();
-    for _ in 0..1000 {
+    for _ in 0..200 {
         sess.step_logic_tick(None, &mut cmds);
         if let Some(idx) = (10..55).find(|&i| sess.slots[i].obj_type == 1) {
             tap_slot = Some(idx);
@@ -225,7 +223,7 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     // 3. Perfect hit at exact `age == 21` awards score & advances puzzle
     let (mut sess2, _) = GameplaySession::new(PlayMode::FreePlay, chart);
     let mut tap_slot2 = None;
-    for _ in 0..1000 {
+    for _ in 0..200 {
         sess2.step_logic_tick(None, &mut cmds);
         if let Some(i) = (10..55).find(|&i| sess2.slots[i].obj_type == 1) {
             tap_slot2 = Some(i);
@@ -250,7 +248,7 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     let (mut sess_b, _) = GameplaySession::new(PlayMode::FreePlay, chart_big);
     sess_b.god_mode = true;
     let mut big_slot = None;
-    for _ in 0..8000 {
+    for _ in 0..1600 {
         sess_b.step_logic_tick(None, &mut cmds);
         if let Some(i) = (10..55).find(|&i| sess_b.slots[i].obj_type == 2) {
             big_slot = Some(i);
@@ -285,7 +283,7 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     let (mut sess_s, _) = GameplaySession::new(PlayMode::FreePlay, chart_s3.clone());
     sess_s.god_mode = true;
     let mut scratch_slot = None;
-    for _ in 0..10000 {
+    for _ in 0..2000 {
         sess_s.step_logic_tick(None, &mut cmds);
         if let Some(i) = (10..55).find(|&i| sess_s.slots[i].obj_type == 3) {
             scratch_slot = Some(i);
@@ -318,7 +316,7 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     let (mut sess_d, _) = GameplaySession::new(PlayMode::FreePlay, chart_s3);
     sess_d.god_mode = true;
     let mut drag_slot = None;
-    for _ in 0..10000 {
+    for _ in 0..2000 {
         sess_d.step_logic_tick(None, &mut cmds);
         if let Some(i) = (10..55).find(|&i| sess_d.slots[i].obj_type == 4) {
             drag_slot = Some(i);

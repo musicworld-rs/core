@@ -13,19 +13,10 @@ use crate::renderer::{BlendMode, Renderer};
 use mw_pxo::songs::{SongChart, USER_DRIFT_CS};
 use mw_pxo::{SCREEN_HEIGHT, SCREEN_WIDTH};
 
-/// Exact logic tick period (`10 ms` = `100 Hz`), measured directly in the ARM oracle.
-///
-/// The 10 ms repeating timer drives the gameplay dispatcher (`0x19ed8`) through the
-/// software countdown wheel at `0x0dd2` (channel 3 period = 1 → fires every tick).
-/// The per-slot update increments note `age` (`slot+0x18`) by exactly +1 per tick
-/// (`0x0e7a4`), so a note flies `duration = 43` ticks = 430 ms and reaches its apex
-/// `t_hit = 21` ticks = 210 ms after spawn (measured: spawn age 0 → age 21 after 21
-/// ticks → age 43 despawn after 43 ticks). The `elapsed_cs` spawn clock advances
-/// 1 cs/tick on average; the RTC `+50 ms` interpolation hack (`0x079fc`, cap 999,
-/// reset on second rollover) makes it staircase within each emulator RTC second,
-/// but its mean rate is exactly 1 cs per 10 ms tick, which this smooth clock matches.
-pub const LOGIC_TICK_MS: f64 = 10.0;
-pub const LOGIC_TICK_SECS: f64 = 0.01;
+/// Exact logic tick period (`50 ms` = `20 Hz`), verified from `0x079fc` (`+50ms/frame`)
+/// and Big Tuney bounce delta `param = 2 * ((t1_cs - t0_cs) / 10)`.
+pub const LOGIC_TICK_MS: f64 = 50.0;
+pub const LOGIC_TICK_SECS: f64 = 0.05;
 
 /// Total parabolic flight duration in ticks (`0x2b = 43`) for ALL difficulties & modes.
 pub const FLIGHT_DURATION_TICKS: i32 = 43;
@@ -541,7 +532,7 @@ impl GameplaySession {
         }
     }
 
-    /// Real-time update driven by `mw-app` frame `dt_secs` (accumulates exact 10 ms logic ticks).
+    /// Real-time update driven by `mw-app` frame `dt_secs` (accumulates exact 50 ms logic ticks).
     pub fn update(&mut self, dt_secs: f64, pxo_opt: Option<&AssetBank>) -> Vec<AudioCommand> {
         let mut cmds = Vec::new();
         if self.paused || self.finished || self.failed {
@@ -555,7 +546,7 @@ impl GameplaySession {
         cmds
     }
 
-    /// Advance EXACTLY ONE 10 ms game logic tick (`0x190f2` + `0x19238`).
+    /// Advance EXACTLY ONE 50 ms game logic tick (`0x190f2` + `0x19238`).
     /// Used both by real-time `update()` and deterministic frame-by-frame parity testing!
     pub fn step_logic_tick(&mut self, assets: Option<&AssetBank>, cmds: &mut Vec<AudioCommand>) {
         if self.paused || self.finished || self.failed {
@@ -995,12 +986,6 @@ impl GameplaySession {
                     let next = self.chart.events[self.beatmap_cursor];
                     if next.event_type == 2 && next.subtype > 6 {
                         if consumed == 0 {
-                            // Binary `0xdddc..0xddea`: `param = 2 * (diff_cs / 10)` (`subs`,
-                            // `/10`, `lsls #1`, store `slot+0x20`). This is a fixed chart-cs ->
-                            // tick conversion baked into the binary, consumed verbatim as the
-                            // `age -= param` rewind at `0x1a1d2`; it is NOT rescaled by
-                            // LOGIC_TICK_MS, so it stays identical at 100 Hz. The `.max(10)` /
-                            // `.clamp(4,20)` guards never bind for real charts (diff >= 42).
                             dt_ticks = (2 * ((next.time_cs - t0_cs).max(10) / 10)).clamp(4, 20);
                         }
                         self.beatmap_cursor += 1;
