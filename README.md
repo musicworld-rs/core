@@ -1,6 +1,6 @@
 # Music World (`musicworld-rs`)
 
-[![CI](https://github.com/bladestech/musicworld-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/bladestech/musicworld-rs/actions/workflows/ci.yml)
+[![CI](https://github.com/musicworld-rs/core/actions/workflows/ci.yml/badge.svg)](https://github.com/musicworld-rs/core/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, ~2009 LG Cookie / Cookie Fresh GS290).
