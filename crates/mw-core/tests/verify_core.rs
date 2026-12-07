@@ -10,10 +10,24 @@ use mw_core::{
 };
 use mw_pxo::songs::{load_chart_with_sync_idx, load_song_table, Difficulty};
 use mw_pxo::PxoFile;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const DEV_PXO: &str =
-    r"C:\Users\blade\Desktop\MusicWorldEXP\Music-World\Music World\PXO\uncompressed.pxo";
+fn find_local_pxo() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MW_TEST_PXO") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let rel = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../Music-World/Music World/PXO/uncompressed.pxo");
+    if rel.is_file() {
+        return Some(rel);
+    }
+    let rel_comp = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../Music-World/Music World/PXO/MusicWorld.pxo");
+    rel_comp.is_file().then_some(rel_comp)
+}
 
 #[test]
 fn verify_draw_image_ex_blend_modes_exact() {
@@ -173,10 +187,10 @@ fn verify_save_format_1to1_and_unlock_predicates() {
 
 #[test]
 fn verify_parabolic_physics_and_all_note_mechanics() {
-    if !Path::new(DEV_PXO).exists() {
+    let Some(pxo_path) = find_local_pxo() else {
         return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("open local PXO");
     let songs = load_song_table(&pxo).expect("load song table");
     let chart = load_chart_with_sync_idx(&pxo, songs[0], Difficulty::Easy, 2).expect("load song 0");
 
@@ -380,10 +394,10 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
 
 #[test]
 fn verify_all_four_bosses_state_machines_and_rendering() {
-    if !Path::new(DEV_PXO).exists() {
+    let Some(pxo_path) = find_local_pxo() else {
         return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("open local PXO");
     let mut game = MusicWorldGame::new(pxo).expect("init game");
     let mut renderer = Renderer::new();
 
@@ -460,10 +474,10 @@ fn verify_all_four_bosses_state_machines_and_rendering() {
 
 #[test]
 fn verify_full_ui_navigation_and_optional_parity_dump() {
-    if !Path::new(DEV_PXO).exists() {
+    let Some(pxo_path) = find_local_pxo() else {
         return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("open local PXO");
     let mut game = MusicWorldGame::new(pxo).expect("init game");
     game.set_unlock_all(true);
     let mut renderer = Renderer::new();
@@ -615,10 +629,10 @@ fn verify_all_menus_parity_dump() {
     let Ok(dir) = std::env::var("MW_MENU_PARITY_OUT") else {
         return;
     };
-    if !Path::new(DEV_PXO).exists() {
+    let Some(pxo_path) = find_local_pxo() else {
         return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("open local PXO");
     let mut game = MusicWorldGame::new(pxo).expect("init game");
     let mut renderer = Renderer::new();
 
@@ -866,11 +880,11 @@ fn verify_all_menus_parity_dump() {
 
 #[test]
 fn verify_pause_button_click_stays_paused() {
-    if !Path::new(DEV_PXO).exists() {
+    let Some(pxo_path) = find_local_pxo() else {
         eprintln!("Skipping verify_pause_button_click_stays_paused: no local MusicWorld.pxo");
         return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("load DEV_PXO");
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("load local PXO");
     let mut game = MusicWorldGame::new(pxo).expect("init game");
     game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
     assert!(!game.session().unwrap().paused);

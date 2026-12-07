@@ -4,20 +4,39 @@ use mw_pxo::songs::load_song_table;
 use mw_pxo::sprite::Sprite;
 use mw_pxo::PxoFile;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-const DEV_PXO: &str =
-    r"C:\Users\blade\Desktop\MusicWorldEXP\Music-World\Music World\PXO\uncompressed.pxo";
-const DEV_COMPRESSED_PXO: &str =
-    r"C:\Users\blade\Desktop\MusicWorldEXP\Music-World\Music World\PXO\MusicWorld.pxo";
+fn find_local_uncompressed_pxo() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MW_TEST_PXO") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let rel = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../Music-World/Music World/PXO/uncompressed.pxo");
+    rel.is_file().then_some(rel)
+}
+
+fn find_local_compressed_pxo() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("MW_TEST_COMPRESSED_PXO") {
+        let path = PathBuf::from(p);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    let rel = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../Music-World/Music World/PXO/MusicWorld.pxo");
+    rel.is_file().then_some(rel)
+}
 
 #[test]
 fn load_and_extract_assets_from_local_pxo() {
-    if !Path::new(DEV_PXO).exists() {
+    let Some(pxo_path) = find_local_uncompressed_pxo() else {
         eprintln!("Skipping local PXO verification test (bring your own uncompressed.pxo)");
         return;
-    }
-    let pxo = PxoFile::open(DEV_PXO).expect("failed to load uncompressed.pxo");
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("failed to load uncompressed.pxo");
     assert_eq!(pxo.header.ro_size, 0x0010_734C);
     assert_eq!(pxo.header.rw_base, 0x0100_1010);
 
@@ -55,12 +74,14 @@ fn load_and_extract_assets_from_local_pxo() {
 
 #[test]
 fn verify_compressed_pxo_decompresses_byte_for_byte() {
-    if !Path::new(DEV_COMPRESSED_PXO).exists() || !Path::new(DEV_PXO).exists() {
+    let (Some(comp_path), Some(uncomp_path)) =
+        (find_local_compressed_pxo(), find_local_uncompressed_pxo())
+    else {
         eprintln!("Skipping local compressed PXO test (bring your own MusicWorld.pxo)");
         return;
-    }
-    let comp = fs::read(DEV_COMPRESSED_PXO).expect("read compressed MusicWorld.pxo");
-    let expected = fs::read(DEV_PXO).expect("read uncompressed.pxo");
+    };
+    let comp = fs::read(&comp_path).expect("read compressed MusicWorld.pxo");
+    let expected = fs::read(&uncomp_path).expect("read uncompressed.pxo");
 
     assert!(is_compressed_pxo(&comp), "should detect compressed PXO4");
     assert!(
@@ -76,8 +97,8 @@ fn verify_compressed_pxo_decompresses_byte_for_byte() {
     );
 
     // Verify PxoFile::open transparently handles raw compressed MusicWorld.pxo
-    let pxo_comp = PxoFile::open(DEV_COMPRESSED_PXO).expect("open compressed MusicWorld.pxo");
-    let pxo_uncomp = PxoFile::open(DEV_PXO).expect("open uncompressed.pxo");
+    let pxo_comp = PxoFile::open(&comp_path).expect("open compressed MusicWorld.pxo");
+    let pxo_uncomp = PxoFile::open(&uncomp_path).expect("open uncompressed.pxo");
     assert_eq!(pxo_comp.ro, pxo_uncomp.ro);
     assert_eq!(pxo_comp.rw, pxo_uncomp.rw);
 }
