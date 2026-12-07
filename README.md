@@ -1,4 +1,4 @@
-# Music World (`musicworld-rs`)
+# Music World (`musicworld-rs/core`)
 
 [![CI](https://github.com/musicworld-rs/core/actions/workflows/ci.yml/badge.svg)](https://github.com/musicworld-rs/core/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
@@ -20,8 +20,9 @@ Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, ~2009 L
 ## Architecture
 
 - **`crates/mw-pxo`**: Pure-Rust `PXO4` / LG PXE binary parser and **built-in 8 KB paged LZ77 decompressor** (byte-for-byte verified against `uncompressed.pxo`). Extracts all sprites (1/2/4/8-bpp palettized bitmaps, exact transparency keys, signed anchor hotspots, RGB565 brightness curves), all 15 embedded MIDIs, all 7 embedded WAV SFX, song BPM/duration metadata, and all 30 beatmaps (10 songs × Easy/Normal/Hard).
-- **`crates/mw-core`**: Pure-Rust game engine and `240×400` RGB565 software renderer (zero OS dependencies — ready for native desktop and future WebAssembly targets). Uses sample-accurate audio timing so note charts stay locked to the music regardless of host frame rate.
+- **`crates/mw-core`**: Pure-Rust game engine and `240×400` RGB565 software renderer (zero OS dependencies — shared across native desktop, WebAssembly, and future mobile frontends).
 - **`crates/mw-app`**: Cross-platform desktop frontend built with `winit`, `softbuffer`, `cpal`, `claxon` (optional hardware-recorded `.flac` playback), `rustysynth` (pure-Rust `.sf2` MIDI synthesis fallback), and `hound` (in-memory WAV SFX).
+- **`crates/mw-web`**: WebAssembly (`wasm32`) browser frontend using HTML5 Canvas, WebAudio (`rustysynth` + `hound`), and `localStorage` save persistence.
 
 ## Running
 
@@ -45,11 +46,12 @@ Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo`
 - [x] Exact 30-chart beatmap parser (`0x0C663C`, BPM table `0x0C6484`, sync offsets `0x01CA28`)
 - [x] `240×400` RGB565 software renderer with 1:1 brightness fade curve (`0x03994`)
 - [x] Com2uS Splash, animated Title Screen, Main Menu, Game Mode Select, Difficulty Select, Song Select, JukeBox, Settings, High Scores
-- [x] Full Story Mode World Map (4 Islands), 5-page Instructions (`1/5..5/5`), Intro Orchestra Cutscene
+- [x] Full Story Mode World Map (4 Islands), 6-page animated Instructions (`1/6..6/6` + 5-page Story tutorial), Intro Orchestra & 9-panel Comic, Boss Warning Siren & Pre-Battle Comics, Result Screen, Game Over, Pause Overlay, and Grand Ending Credits
 - [x] Complete Note Mechanics: Tap, 3-hit Consecutive Taps, 16-direction Drag Sliders, Bonus Scratch Vinyl Disk, Fever x2, and exact `0x0D7E8` scoring
 - [x] All 4 Boss Battles (Flowercula, Kongga, Space Invader, Prince Shutter) & Crazy Mode
 - [x] 5-lane vertical-scrolling DJ Mode (mouse + `A/S/D/F/G` keyboard support)
-- [x] Binary-compatible `MusicWorld.txt` (4,096-byte) save persistence
+- [x] Binary-compatible `MusicWorld.txt` (4,096-byte) save persistence + optional `--unlock-all`
+- [x] Optional hardware-recorded `.flac`/`.wav` soundtrack playback (`--music-dir`) with automatic `.sf2` MIDI synthesis fallback
 - [x] WebAssembly (`wasm32`) drag-and-drop web build (`crates/mw-web`)
 
 ## Web (WASM) build

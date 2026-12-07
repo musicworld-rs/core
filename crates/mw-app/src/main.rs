@@ -1,8 +1,8 @@
 //! Native desktop frontend for the open-source Music World Rust rewrite.
 //!
-//! Bring your own `uncompressed.pxo` (and optionally a General MIDI `.sf2` soundfont
-//! such as `LG GS290 Soundfont.sf2`) via `--pxo` / `--sf2` or by placing them alongside
-//! the executable.
+//! Bring your own compressed `MusicWorld.pxo` or `uncompressed.pxo` (and optionally
+//! hardware-recorded `.flac` tracks via `--music-dir` or a General MIDI `.sf2` soundfont
+//! via `--sf2`) by passing CLI flags or placing them in standard relative directories.
 
 mod audio_backend;
 

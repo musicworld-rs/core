@@ -5,7 +5,7 @@
 ## Workspace Layout
 
 ```text
-musicworld-rs/
+core/
 ├── crates/
 │   ├── mw-pxo/    # PXO4 container parser, 8 KB paged LZ77 decompressor, asset/chart extractors
 │   ├── mw-core/   # Platform-independent game engine, 240x400 RGB565 renderer, boss/note logic
@@ -16,7 +16,7 @@ musicworld-rs/
 
 ### Design Boundary
 
-- **`mw-pxo`** and **`mw-core`** have **zero OS, windowing, or audio-device dependencies**, enabling identical behavior across desktop (`mw-app`), browser (`mw-web`), and deterministic headless tests (`verify_core.rs`).
+- **`mw-pxo`** and **`mw-core`** have **zero OS, windowing, or audio-device dependencies**, enabling identical behavior across desktop (`mw-app`), browser (`mw-web`), future mobile frontends (e.g. Android), and deterministic headless tests (`verify_core.rs`).
 - All visual assets, sprites, system bitmap fonts, beatmaps, song metadata, MIDIs, and WAV SFX are extracted at runtime from the user-supplied `.pxo` file.
 
 ---
