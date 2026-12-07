@@ -1,7 +1,10 @@
 # Music World (`musicworld-rs/core`)
 
-[![CI](https://github.com/musicworld-rs/core/actions/workflows/ci.yml/badge.svg)](https://github.com/musicworld-rs/core/actions/workflows/ci.yml)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+[![CI](https://img.shields.io/github/actions/workflow/status/musicworld-rs/core/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI)](https://github.com/musicworld-rs/core/actions/workflows/ci.yml)
+[![Rust](https://img.shields.io/badge/Rust-Engine-DEA584?style=for-the-badge&logo=rust&logoColor=black)](Cargo.toml)
+[![WebAssembly](https://img.shields.io/badge/WebAssembly-Ready-654FF0?style=for-the-badge&logo=webassembly&logoColor=white)](crates/mw-web)
+[![Download Android APK](https://img.shields.io/github/v/release/musicworld-rs/android?style=for-the-badge&logo=android&logoColor=white&label=Android%20APK&color=3DDC84)](https://github.com/musicworld-rs/android/releases/latest)
+[![License: Apache-2.0](https://img.shields.io/github/license/musicworld-rs/core?style=for-the-badge&logo=apache&logoColor=white&color=5E35B1)](LICENSE)
 
 Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, 2007 · LG Cookie / Cookie Fresh GS290).
 
