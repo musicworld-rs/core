@@ -909,3 +909,238 @@ fn verify_pause_button_click_stays_paused() {
         "Second tap should resume gameplay"
     );
 }
+
+#[test]
+fn verify_story_mode_world_clear_and_unlocks() {
+    let Some(pxo_path) = find_local_pxo() else {
+        eprintln!("Skipping verify_story_mode_world_clear_and_unlocks: no local MusicWorld.pxo");
+        return;
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("load local PXO");
+    let mut game = MusicWorldGame::new(pxo).expect("init game");
+    let mut renderer = Renderer::new();
+
+    let dump_dir = std::env::var("MW_DUMP_STORY_DIR").ok();
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let save_ppm = |name: &str, fb: &[u16]| {
+        if let Some(ref dir) = dump_dir {
+            let path = format!("{dir}/{name}.ppm");
+            let mut buf = format!("P6\n{} {}\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT).into_bytes();
+            buf.reserve(SCREEN_WIDTH * SCREEN_HEIGHT * 3);
+            for &c in fb {
+                let r = (((c >> 11) & 0x1F) * 255 / 31) as u8;
+                let g = (((c >> 5) & 0x3F) * 255 / 63) as u8;
+                let b = ((c & 0x1F) * 255 / 31) as u8;
+                buf.extend_from_slice(&[r, g, b]);
+            }
+            std::fs::write(&path, buf).expect("write story verify ppm");
+        }
+    };
+
+    let clear_current_stage = |game: &mut MusicWorldGame| {
+        if let Some(sess) = game.session_mut() {
+            sess.cnt_perfect = 40;
+            sess.cnt_great_good = 5;
+            sess.total_hit_combo_pts = 45;
+            sess.total_notes_hit = 45;
+            sess.max_combo = 30;
+            sess.score = 12345;
+            sess.finished = true;
+        }
+        game.step_logic_tick(); // transitions to Result
+        assert_eq!(game.state, GameState::Result);
+        for _ in 0..42 {
+            game.step_logic_tick();
+        }
+    };
+
+    // 1. Fresh Story start (song 0, 0 worlds cleared): all 4 dark overlays drawn (`0x0fdfe(400, 0)`).
+    game.play_mode = PlayMode::Story;
+    game.selected_diff = Difficulty::Easy;
+    game.selected_song = 0;
+    game.enter_state(GameState::WorldMap);
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
+    game.render(&mut renderer);
+    let fb_w0_dark = renderer.fb.clone();
+    save_ppm("01_world_map_0_cleared", &fb_w0_dark);
+
+    // Tapping locked worlds (Jungle, Future City, Dark Moon) or top bar must NOT skip ahead (`0x19650`).
+    for &(tx, ty) in &[(58, 255), (159, 160), (54, 80), (20, 60), (220, 60)] {
+        game.on_touch(TouchAction::Down, tx, ty);
+        game.on_touch(TouchAction::Up, tx, ty);
+        assert_eq!(
+            game.selected_song, 0,
+            "Tapping ({tx}, {ty}) on World Map must not skip ahead to another world"
+        );
+        assert_eq!(game.state, GameState::WorldMap);
+    }
+
+    // Tap Checkmark (223, 383) -> starts Stage 0!
+    game.on_touch(TouchAction::Up, 223, 383);
+    assert_eq!(game.state, GameState::Gameplay);
+    assert_eq!(game.selected_song, 0);
+
+    // 2. Clear Stage 0 -> Story Result (left=EXIT, right=NEXT) -> NEXT -> Inter-Stage Scroll (song=1)
+    clear_current_stage(&mut game);
+    game.render(&mut renderer);
+    save_ppm("02_story_result_s0", &renderer.fb);
+
+    // Tap NEXT (197, 382) -> WorldMap hub runs 45-frame stage transition scroll (`0x119b8`)
+    game.on_touch(TouchAction::Up, 197, 382);
+    assert_eq!(game.state, GameState::WorldMap);
+    assert_eq!(game.selected_song, 1);
+    for _ in 0..20 {
+        game.step_logic_tick();
+    }
+    game.render(&mut renderer);
+    save_ppm("03_stage_scroll_s0_to_s1", &renderer.fb);
+    for _ in 0..25 {
+        game.step_logic_tick();
+    }
+    assert_eq!(
+        game.state,
+        GameState::Gameplay,
+        "Stage transition scroll must auto-start Stage 1 at frame 45"
+    );
+    assert_eq!(game.selected_song, 1);
+
+    // 3. Clear Stage 1 -> NEXT -> Boss 1 Warning Siren + Comic (`song=2`) -> Tap -> Stage 2 (Boss 1)
+    clear_current_stage(&mut game);
+    game.on_touch(TouchAction::Up, 197, 382);
+    assert_eq!(game.state, GameState::BossIntro);
+    assert_eq!(game.selected_song, 2);
+    game.on_touch(TouchAction::Up, 120, 368);
+    assert_eq!(game.state, GameState::Gameplay);
+    assert_eq!(game.selected_song, 2);
+
+    // 4. Clear World 1 Boss (song 2) -> NEXT -> World Map World-Clear Animation (`song=3`)!
+    clear_current_stage(&mut game);
+    let _ = game.drain_audio_commands();
+    game.on_touch(TouchAction::Up, 197, 382);
+    assert_eq!(game.state, GameState::WorldMap);
+    assert_eq!(game.selected_song, 3);
+    assert_eq!(game.save.story_continue_stage, 3);
+
+    // Step through exact binary keyframes (`0x112f2..0x119b6`):
+    // frame 2: slide-up; frame 7: sparkle burst + hop + WorldUnlock SFX;
+    // frame 11: 50% dark-overlay fade; frame 17: 7-step march W0->W1; frame 22: settled on W1!
+    let mut heard_world_unlock = false;
+    for f in 1..=22 {
+        game.step_logic_tick();
+        if f == 7 {
+            let cmds = game.drain_audio_commands();
+            heard_world_unlock = cmds.iter().any(|c| {
+                matches!(
+                    c,
+                    mw_core::audio::AudioCommand::PlayWav(mw_pxo::audio::WavSfx::WorldUnlock)
+                )
+            });
+        }
+        if matches!(f, 2 | 7 | 11 | 17 | 22) {
+            game.render(&mut renderer);
+            save_ppm(&format!("04_w1_clear_f{f:02}"), &renderer.fb);
+        }
+    }
+    assert!(
+        heard_world_unlock,
+        "World Clear animation must play WorldUnlock SFX on frame 7 (sub=2)"
+    );
+    let fb_w1_cleared = renderer.fb.clone();
+    assert_ne!(
+        fb_w0_dark, fb_w1_cleared,
+        "World 0 Flower Garden must visibly unlock (brighten) after clearing World 1"
+    );
+
+    // Verify StoryContinue restores settled World Map with World 0 bright & unlocked!
+    game.enter_state(GameState::StoryContinue);
+    game.on_touch(TouchAction::Up, 120, 120); // Continue
+    assert_eq!(game.state, GameState::WorldMap);
+    assert_eq!(game.selected_song, 3);
+    game.render(&mut renderer);
+    save_ppm("05_continue_at_w1", &renderer.fb);
+
+    // 5. Clear World 2 Boss (song 5) -> NEXT -> World 2 Cleared (Worlds 0 & 1 bright, Tuney on W2)
+    game.start_song(PlayMode::Story, 5, Difficulty::Easy);
+    clear_current_stage(&mut game);
+    game.on_touch(TouchAction::Up, 197, 382);
+    assert_eq!(game.state, GameState::WorldMap);
+    assert_eq!(game.selected_song, 6);
+    for f in 1..=22 {
+        game.step_logic_tick();
+        if matches!(f, 11 | 17 | 22) {
+            game.render(&mut renderer);
+            save_ppm(&format!("06_w2_clear_f{f:02}"), &renderer.fb);
+        }
+    }
+    let fb_w2_cleared = renderer.fb.clone();
+    assert_ne!(
+        fb_w1_cleared, fb_w2_cleared,
+        "World 1 Jungle must visibly unlock after clearing World 2"
+    );
+
+    // 6. Clear World 3 Boss (song 8) -> NEXT -> World 3 Cleared (Worlds 0..2 bright, Tuney on W3 Dark Moon)
+    game.start_song(PlayMode::Story, 8, Difficulty::Easy);
+    clear_current_stage(&mut game);
+    game.on_touch(TouchAction::Up, 197, 382);
+    assert_eq!(game.state, GameState::WorldMap);
+    assert_eq!(game.selected_song, 9);
+    for f in 1..=22 {
+        game.step_logic_tick();
+        if matches!(f, 11 | 17 | 22) {
+            game.render(&mut renderer);
+            save_ppm(&format!("07_w3_clear_f{f:02}"), &renderer.fb);
+        }
+    }
+    let fb_w3_cleared = renderer.fb.clone();
+    assert_ne!(
+        fb_w2_cleared, fb_w3_cleared,
+        "World 2 Future City must visibly unlock after clearing World 3"
+    );
+
+    // Tapping Checkmark at song=9 enters Prince Shutter Boss Intro (`0x19670`)
+    game.on_touch(TouchAction::Up, 223, 383);
+    assert_eq!(game.state, GameState::BossIntro);
+    assert_eq!(game.selected_song, 9);
+
+    // 7. Clear World 4 Boss (Prince Shutter, song 9) -> NEXT -> Final World Restored (`song=10`)!
+    game.start_song(PlayMode::Story, 9, Difficulty::Easy);
+    clear_current_stage(&mut game);
+    game.on_touch(TouchAction::Up, 197, 382);
+    assert_eq!(game.state, GameState::WorldMap);
+    assert_eq!(game.selected_song, 10);
+    for f in 1..=16 {
+        game.step_logic_tick();
+        if matches!(f, 7 | 11 | 16) {
+            game.render(&mut renderer);
+            save_ppm(&format!("08_w4_clear_f{f:02}"), &renderer.fb);
+        }
+    }
+    let fb_w4_cleared = renderer.fb.clone();
+    assert_ne!(
+        fb_w3_cleared, fb_w4_cleared,
+        "World 3 Dark Moon must visibly restore after clearing Prince Shutter"
+    );
+
+    // Tapping Checkmark at song=10 enters Grand Ending Orchestra + Credits (`0x0a/5`, `0x19664`)
+    game.on_touch(TouchAction::Up, 223, 383);
+    assert_eq!(game.state, GameState::WorldUnlockCutscene);
+    for _ in 0..30 {
+        game.step_logic_tick();
+    }
+    game.render(&mut renderer);
+    save_ppm("09_grand_ending", &renderer.fb);
+
+    // 8. Verify Story Mode Result screen left button (`EXIT`) goes to MainMenu (`0x197e4`)
+    game.start_song(PlayMode::Story, 0, Difficulty::Easy);
+    clear_current_stage(&mut game);
+    game.on_touch(TouchAction::Up, 43, 382);
+    assert_eq!(
+        game.state,
+        GameState::MainMenu,
+        "Story Mode Result left button (EXIT) must return to Main Menu"
+    );
+}

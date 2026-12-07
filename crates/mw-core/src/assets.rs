@@ -161,17 +161,28 @@ pub mod addr {
     pub const RANK_BIG_TABLE: u32 = 0x0167_44DC; // 7 stamps: S, A, B, C, D, E, F
     pub const RANK_MINI_TABLE: u32 = 0x0166_FF9C; // 7 mini ranks: S..F
 
-    // World Map (Story Mode)
+    // World Map (`0x0170_611C`, 5 ptrs: [0]=bright restored map, [1..=4]=dark overlays W3..W0)
+    pub const WORLD_MAP_TABLE: u32 = 0x0170_611C;
     pub const WORLD_MAP_OCEAN: u32 = 0x016D_F4F4;
     pub const WORLD_MAP_ISLANDS: [u32; 4] = [
-        0x016F_41F6, // World 1: Flower Garden
-        0x016F_48E3, // World 2: Jungle
-        0x016F_A939, // World 3: Future City
-        0x0170_0CB6, // Final: Dark Moon
+        0x016F_41F6, // [1] World 3: Dark Moon / Prince Shutter dark overlay
+        0x016F_48E3, // [2] World 2: Future City dark overlay
+        0x016F_A939, // [3] World 1: Jungle dark overlay
+        0x0170_0CB6, // [4] World 0: Flower Garden dark overlay
     ];
-    /// Exact `RO_0x107084` World Map Tuney island offsets `(dx, dy)`.
+    /// Exact `RO_0x107084` World Map Tuney island offsets `(dx, dy)` for Worlds `0..=3`.
     pub const WORLD_MAP_TUNEY_OFFSETS: [(i32, i32); 4] =
         [(-30, -150), (-120, -253), (-33, -325), (-95, -349)];
+    /// Exact `RO_0x1070a4` World Clear Tuney cheer hop offsets (`sub = 2..=4`).
+    pub const WORLD_MAP_CHEER_JUMP: [i32; 3] = [10, 12, 5];
+    /// Exact `0x0165_A198` (2 ptrs): World Map walking/flying Tuney during inter-world march.
+    pub const WORLD_MAP_WALK_TABLE: u32 = 0x0165_A198;
+    /// Exact `0x0165_9874` (5 ptrs): Stage Transition Scroll marching Tuney frames (`0x119b8`).
+    pub const STAGE_SCROLL_TUNEY_TABLE: u32 = 0x0165_9874;
+    /// Exact `0x014A_6CAC` (5 ptrs): Stage Transition Scroll landing Tuney frames (`frame = 40..44`).
+    pub const STAGE_SCROLL_LAND_TABLE: u32 = 0x014A_6CAC;
+    /// Exact `RO_0x107050` 8-step marching animation frame sequence.
+    pub const STAGE_SCROLL_SEQ: [usize; 8] = [0, 1, 2, 3, 4, 3, 2, 1];
 
     // Cutscenes & Comics
     pub const CUTSCENE_SKY: u32 = 0x013C_6588;
@@ -361,6 +372,10 @@ pub struct AssetBank {
     pub scratch_pop_frames: Vec<u32>,
     pub bonus_burst_frames: Vec<u32>,
     pub crowd_26: Vec<u32>,
+    pub world_map_5: Vec<u32>,
+    pub world_map_walk: Vec<u32>,
+    pub stage_scroll_tuneys: Vec<u32>,
+    pub stage_scroll_land: Vec<u32>,
     pub boss_flowercula: Vec<u32>,
     pub boss_kongga: Vec<u32>,
     pub kongga_proj: Vec<u32>,
@@ -452,6 +467,10 @@ impl AssetBank {
             scratch_pop_frames: read_tbl(addr::SCRATCH_POP_TABLE, 3),
             bonus_burst_frames: read_tbl(addr::BONUS_BURST_TABLE, 4),
             crowd_26: read_tbl(addr::CROWD_TABLE, 26),
+            world_map_5: read_tbl(addr::WORLD_MAP_TABLE, 5),
+            world_map_walk: read_tbl(addr::WORLD_MAP_WALK_TABLE, 2),
+            stage_scroll_tuneys: read_tbl(addr::STAGE_SCROLL_TUNEY_TABLE, 5),
+            stage_scroll_land: read_tbl(addr::STAGE_SCROLL_LAND_TABLE, 5),
             boss_flowercula: read_tbl(addr::BOSS_FLOWERCULA_TABLE, 33),
             boss_kongga: read_tbl(addr::BOSS_KONGGA_TABLE, 27),
             kongga_proj: read_tbl(addr::KONGGA_PROJ_TABLE, 3),

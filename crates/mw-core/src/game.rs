@@ -94,14 +94,6 @@ const CREDITS_LINES: [&str; 15] = [
 /// Exact Game Over title bounce table (`RO_0x1070b0 = [40, 10, -5, 6]`).
 const GAMEOVER_BOUNCE: [i32; 4] = [40, 10, -5, 6];
 
-/// Tuney standing positions on the 4 World Map islands (`RO_0x107084` anchored relative to bottom-right).
-const WORLD_TUNEY_POS: [(i32, i32); 4] = [
-    (162, 325), // World 0: Flower Garden
-    (68, 255),  // World 1: Jungle
-    (148, 165), // World 2: Future City
-    (56, 84),   // World 3: Dark Moon
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TouchAction {
     Down,
@@ -170,6 +162,9 @@ pub struct MusicWorldGame {
 
     // Cutscene / JukeBox / Gameplay
     unlock_cutscene_world: usize,
+    /// True when `WorldMap` was just entered after clearing a world boss (`2->3`, `5->6`, `8->9`, `9->10`)
+    /// so `0x112f2` plays the full dark-overlay fade-out + sparkle burst + Tuney march animation.
+    world_map_play_unlock_anim: bool,
     jukebox_idx: usize,
     jukebox_playing: bool,
     jukebox_elapsed_ms: f64,
@@ -218,6 +213,7 @@ impl MusicWorldGame {
             hs_diff: Difficulty::Easy,
             hs_song: 0,
             unlock_cutscene_world: 0,
+            world_map_play_unlock_anim: false,
             jukebox_idx: 0,
             jukebox_playing: false,
             jukebox_elapsed_ms: 0.0,
@@ -412,6 +408,23 @@ impl MusicWorldGame {
                         .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
                 }
             }
+            GameState::WorldMap => {
+                // Exact `0x18c94..0x18cf8` & `0x11814`:
+                // - Stage transition scroll (`song = 1, 4, 7`): auto-starts song at frame 45.
+                // - World clear unlock animation (`song = 3, 6, 9, 10` when `world_map_play_unlock_anim`):
+                //   plays WorldUnlock SFX (`0x000aa693`) at `frame == 7` (`sub == 2`).
+                if self.selected_song < 9 && self.selected_song % 3 == 1 {
+                    if self.state_frame >= 45 {
+                        self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+                    }
+                } else if self.world_map_play_unlock_anim
+                    && self.selected_song > 0
+                    && self.state_frame == 7
+                {
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::WorldUnlock));
+                }
+            }
             GameState::JukeBox => {
                 if self.jukebox_playing {
                     self.jukebox_elapsed_ms += MENU_TICK_MS;
@@ -534,6 +547,8 @@ impl MusicWorldGame {
                     self.audio_queue
                         .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                     self.audio_queue.push(AudioCommand::StopBgm);
+                    self.selected_song = 0;
+                    self.world_map_play_unlock_anim = false;
                     self.enter_state(GameState::WorldMap);
                 }
             }
@@ -621,13 +636,22 @@ impl MusicWorldGame {
             self.enter_state(GameState::GameMode);
             return;
         }
-        // Continue (120, 120)
+        // Continue (120, 120) (`0x195a4`: restores saved diff + stage)
         if (x - 120).abs() <= 90 && (y - 120).abs() <= 20 {
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.selected_diff = Difficulty::from_index(self.save.story_continue_diff);
             self.selected_song = self.save.story_continue_stage.min(9);
-            self.enter_state(GameState::WorldMap);
+            self.world_map_play_unlock_anim = false;
+            if self.selected_song.is_multiple_of(3) {
+                // Show World Map with all cleared worlds brightly unlocked, already settled.
+                self.enter_state(GameState::WorldMap);
+                self.state_frame = 21;
+            } else if self.selected_song % 3 == 2 {
+                self.enter_state(GameState::BossIntro);
+            } else {
+                self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+            }
             return;
         }
         // New Game (120, 160)
@@ -704,6 +728,8 @@ impl MusicWorldGame {
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             if self.play_mode == PlayMode::Story {
+                self.selected_song = 0;
+                self.world_map_play_unlock_anim = false;
                 if !self.save.tutorial_seen {
                     self.inst_page = 0;
                     self.inst_from_story = true;
@@ -768,51 +794,40 @@ impl MusicWorldGame {
         if action != TouchAction::Up {
             return;
         }
-        if Self::hit_back_btn(x, y) {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::Difficulty);
+        // During inter-stage background scroll (`song = 1, 4, 7`), allow tapping to skip straight into the song.
+        if self.selected_song < 9 && self.selected_song % 3 == 1 {
+            self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
             return;
         }
-        // Checkmark START button (223, 383)
-        if (x - 223).abs() <= 24 && (y - 383).abs() <= 24 {
+        // Bottom-right Checkmark START button (`(223, 383)`, `0x19650`)
+        if (x - 223).abs() <= 28 && (y - 383).abs() <= 28 {
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            if is_boss_song(self.selected_song) {
+            self.world_map_play_unlock_anim = false;
+            if self.selected_song >= 10 {
+                // Final World restored -> Grand Ending Orchestra + 15-Line Credits (`0x0a/5`, `0x19664`)
+                self.unlock_cutscene_world = 4;
+                self.enter_state(GameState::WorldUnlockCutscene);
+                self.audio_queue.push(AudioCommand::PlayMidi {
+                    track: MidiTrack::IntroFanfare,
+                    looping: true,
+                });
+            } else if self.selected_song == 9 || is_boss_song(self.selected_song) {
                 self.enter_state(GameState::BossIntro);
             } else {
                 self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
             }
             return;
         }
-        // Stage prev/next on top bar
-        if (42..=84).contains(&y) {
-            if x < 64 {
-                self.selected_song = (self.selected_song + 9) % 10;
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-                return;
-            }
-            if x > 176 {
-                self.selected_song = (self.selected_song + 1) % 10;
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-                return;
-            }
+        // Bottom-left Back area -> return to Difficulty select
+        if Self::hit_back_btn(x, y) {
+            self.audio_queue
+                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+            self.world_map_play_unlock_anim = false;
+            self.enter_state(GameState::Difficulty);
         }
-        for (w, &(wx, wy)) in WORLD_TUNEY_POS.iter().enumerate() {
-            if (x - wx).pow(2) + (y - wy).pow(2) <= 52 * 52 {
-                self.selected_song = match w {
-                    0 => 0,
-                    1 => 3,
-                    2 => 6,
-                    _ => 9,
-                };
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
-                return;
-            }
-        }
+        // Matches `0x1785a` + `0x19650`: Story Mode World Map is strictly linear —
+        // tapping islands never skips ahead to locked/other worlds.
     }
 
     fn step_song_carousel(mode: PlayMode, cur: usize, dir: i32) -> usize {
@@ -1137,35 +1152,42 @@ impl MusicWorldGame {
             return;
         }
 
-        // Stage Clear bottom buttons (`0x0f64e`): left = ReTRY `(43,382)`, right = EXIT/NEXT `(197,382)`
+        // Stage Clear bottom buttons (`0x0f64e` + `0x197c0`):
+        // - Story Mode: left = EXIT (`MainMenu`), right = NEXT (`State 0x0a/4` WorldMap/BossIntro/Scroll)
+        // - FreePlay / DJ / Crazy: left = ReTRY (`start_song`), right = EXIT (`SongSelect`)
         if y >= 350 {
             if x < 120 {
-                // Retry (left)
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+                if self.play_mode == PlayMode::Story {
+                    // Story Mode Left = EXIT -> Main Menu (`0x197e4`)
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+                    self.audio_queue.push(AudioCommand::StopBgm);
+                    self.enter_state(GameState::MainMenu);
+                } else {
+                    // Non-Story Left = ReTRY (`0x197fe`)
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                    self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+                }
                 return;
             }
-            // Exit / Next (right)
+            // Right button (`0x197d6` / `0x197f4`)
             self.audio_queue
                 .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
             self.audio_queue.push(AudioCommand::StopBgm);
             if self.play_mode == PlayMode::Story {
-                if self.selected_song < 9 {
-                    self.selected_song += 1;
-                }
-                if self.unlock_cutscene_world > 0 {
-                    self.enter_state(GameState::WorldUnlockCutscene);
-                    if self.unlock_cutscene_world == 4 {
-                        self.audio_queue.push(AudioCommand::PlayMidi {
-                            track: MidiTrack::IntroFanfare,
-                            looping: true,
-                        });
-                    } else {
-                        self.audio_queue
-                            .push(AudioCommand::PlayWav(WavSfx::WorldUnlock));
-                    }
+                let next_song = (self.selected_song + 1).min(10);
+                self.selected_song = next_song;
+                if next_song < 9 && next_song % 3 == 2 {
+                    // Stage 2 -> Boss 1 (2), Stage 5 -> Boss 2 (5), Stage 8 -> Boss 3 (8):
+                    // Enter Boss Warning Siren + Pre-Battle Comic (`0x11322` + `0x0fec4`).
+                    self.world_map_play_unlock_anim = false;
+                    self.enter_state(GameState::BossIntro);
                 } else {
+                    // `next_song == 1, 4, 7`: Stage Transition Scroll (`0x119b8`).
+                    // `next_song == 3, 6, 9, 10`: World Map World-Clear / Unlock animation (`0x112f2`)!
+                    self.world_map_play_unlock_anim =
+                        next_song == 3 || next_song == 6 || next_song == 9 || next_song == 10;
                     self.enter_state(GameState::WorldMap);
                 }
             } else {
@@ -1213,6 +1235,86 @@ impl MusicWorldGame {
     fn draw_vaddr_flip(&mut self, r: &mut Renderer, vaddr: u32, x: i32, y: i32, flip: u32) {
         if let Some(spr) = self.assets.sprite(vaddr) {
             r.draw_sprite_flip(spr, x, y, flip);
+        }
+    }
+
+    fn draw_vaddr_ex(
+        &mut self,
+        r: &mut Renderer,
+        vaddr: u32,
+        x: i32,
+        y: i32,
+        flip: u32,
+        blend: BlendMode,
+    ) {
+        if let Some(spr) = self.assets.sprite(vaddr) {
+            r.draw_image_ex(spr, x, y, flip, blend, false);
+        }
+    }
+
+    /// Exact `0x0170_611C` World Map sprite table lookup:
+    /// `[0]` = bright restored map, `[1..=4]` = dark overlays for Worlds `3, 2, 1, 0`.
+    fn world_map_spr(&self, idx: usize) -> u32 {
+        self.assets
+            .world_map_5
+            .get(idx)
+            .copied()
+            .unwrap_or(match idx {
+                0 => addr::WORLD_MAP_OCEAN,
+                1..=4 => addr::WORLD_MAP_ISLANDS[idx - 1],
+                _ => 0,
+            })
+    }
+
+    /// Exact `0x0fdfe(y_base, cleared_worlds)`:
+    /// Draws `TBL_MAP[0 .. (5 - cleared_worlds)]` at `(120, y_base)`, leaving worlds `0..cleared_worlds`
+    /// bright & restored and worlds `cleared_worlds..4` covered by their dark overlays,
+    /// then fills grass `RGB(1, 150, 0)` below `y_base` during slide-up (`frames 0..4`).
+    fn draw_world_map_base(&mut self, r: &mut Renderer, y_base: i32, cleared_worlds: usize) {
+        let count = 5usize.saturating_sub(cleared_worlds);
+        for i in 0..count {
+            let va = self.world_map_spr(i);
+            self.draw_vaddr(r, va, HALF_W, y_base);
+        }
+        if y_base < SCREEN_HEIGHT as i32 {
+            let grass = r.pack_rgb(1, 150, 0);
+            r.fill_rect(
+                0,
+                y_base,
+                SCREEN_WIDTH as i32,
+                SCREEN_HEIGHT as i32 - y_base,
+                grass,
+            );
+        }
+    }
+
+    /// Exact `0x116e2..0x11752` / `0x11760..0x117be` Tuney world anchor position:
+    /// `tx = 120 + spr(TBL_MAP[4 - w]).w / 2 + RO_0x107084[w].dx`
+    /// `ty = 400 + spr(TBL_MAP[4 - w]).h / 2 + RO_0x107084[w].dy + bob`
+    fn world_map_tuney_pos(&mut self, w: usize, bob: i32) -> (i32, i32) {
+        let w = w.min(3);
+        let va = self.world_map_spr(4 - w);
+        let (sw, sh) = self
+            .assets
+            .sprite(va)
+            .map(|s| (s.width as i32, s.height as i32))
+            .unwrap_or((0, 0));
+        let (dx, dy) = addr::WORLD_MAP_TUNEY_OFFSETS[w];
+        (
+            HALF_W + sw / 2 + dx,
+            SCREEN_HEIGHT as i32 + sh / 2 + dy + bob,
+        )
+    }
+
+    /// Exact `0x1173e..0x11752` standing Tuney (`crowd_26[0]` + blink `[1]` on even frames).
+    fn draw_world_map_standing_tuney(&mut self, r: &mut Renderer, tx: i32, ty: i32, frame: i32) {
+        if let Some(&body) = self.assets.crowd_26.first() {
+            self.draw_vaddr(r, body, tx, ty);
+        }
+        if (frame & 1) == 0 {
+            if let Some(&eye) = self.assets.crowd_26.get(1) {
+                self.draw_vaddr(r, eye, tx, ty);
+            }
         }
     }
 
@@ -1893,81 +1995,313 @@ impl MusicWorldGame {
         }
     }
 
-    /// Grand Ending Orchestra + 15-Line Credits (`0x11d66`) & World Unlock Cutscenes.
+    /// Grand Ending Orchestra + 15-Line Credits (`0x0a/5`, `0x11d66`).
     fn render_world_unlock_cutscene(&mut self, r: &mut Renderer) {
         let yellow = r.pack_rgb(255, 235, 60);
         let white = r.pack_rgb(255, 255, 255);
         let navy = r.pack_rgb(24, 10, 75);
-        let pulse = ((self.state_frame / 4) as usize) & 1;
+        let sky_blue = r.pack_rgb(36, 222, 249);
+        let grass = r.pack_rgb(221, 238, 51);
+        let floor_gray = r.pack_rgb(156, 156, 156);
 
-        if self.unlock_cutscene_world == 4 {
-            r.clear_rgb(0, 0, 24);
-            self.draw_vaddr(r, addr::CUTSCENE_SKY, HALF_W, 0);
-            self.draw_vaddr(r, addr::CUTSCENE_STAGE, HALF_W, 0);
-            let orch = if pulse == 0 {
-                addr::CUTSCENE_ORCH_1
-            } else {
-                addr::CUTSCENE_ORCH_2
-            };
-            self.draw_vaddr(r, orch, 83, 174);
-            self.draw_vaddr(r, addr::CUTSCENE_CONDUCTOR, HALF_W, 336);
-            // Scrolling 15-line credits (`RO_0x1cb40`)
-            let scroll = self.state_frame * 2;
-            for (i, line) in CREDITS_LINES.iter().enumerate() {
-                if line.is_empty() {
-                    continue;
-                }
-                let cy = 360 + (i as i32) * 18 - scroll;
-                if (-12..=380).contains(&cy) {
-                    let col = if i % 3 == 0 || i >= 13 { yellow } else { white };
-                    r.draw_text_outlined(HALF_W, cy, line, col, navy, 1);
-                }
-            }
-            self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], SCREEN_WIDTH as i32 - 17, 383);
-            self.draw_vaddr(r, addr::BACK_ARROW, SCREEN_WIDTH as i32 - 17, 383);
+        let phase = self.state_frame / 3;
+        // Exact `0x11d84..0x11e24` camera pan from orchestra stage up into the sky as credits roll
+        let sky_y = if phase > 20 {
+            ((phase - 20) * 10).min(65)
         } else {
-            self.render_pink_stage_bg(r);
-            self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
-            let shake = if pulse == 0 { -3 } else { 3 };
-            match self.unlock_cutscene_world {
-                1 => self.draw_vaddr(r, addr::FLOWERCULA_CRY, 120 + shake, 390),
-                2 => self.draw_vaddr(r, addr::KONGGA_HURT, 12 + shake, 60),
-                _ => self.draw_vaddr(r, addr::INVADER_HEAD_WRECKED, 120 + shake, 610),
-            }
-            self.draw_vaddr(r, addr::LABEL_WORLD_OPENED, HALF_W, 245);
-            let world_name = match self.unlock_cutscene_world {
-                1 => "WORLD 2: JUNGLE",
-                2 => "WORLD 3: FUTURE CITY",
-                _ => "FINAL WORLD: DARK MOON",
-            };
-            r.draw_text_outlined(HALF_W, 276, world_name, yellow, navy, 1);
-            self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], HALF_W, 326);
-            self.draw_vaddr(r, addr::SKIP_LABEL, HALF_W, 383);
+            0
+        };
+        let stage_y = if phase > 20 {
+            (sky_y + 120 + (phase - 20) * 40).min(SCREEN_HEIGHT as i32 + 5)
+        } else {
+            sky_y + 120
+        };
+
+        r.clear_rgb(36, 222, 249);
+        if sky_y > 0 {
+            r.fill_rect(0, 0, SCREEN_WIDTH as i32, sky_y, sky_blue);
         }
+        let sky_h = self
+            .assets
+            .sprite(addr::CUTSCENE_SKY)
+            .map(|s| s.height as i32)
+            .unwrap_or(229);
+        if sky_y + sky_h < SCREEN_HEIGHT as i32 {
+            r.fill_rect(
+                0,
+                sky_y + sky_h,
+                SCREEN_WIDTH as i32,
+                SCREEN_HEIGHT as i32 - (sky_y + sky_h),
+                grass,
+            );
+        }
+        self.draw_vaddr(r, addr::CUTSCENE_SKY, HALF_W, sky_y);
+        if (phase & 1) == 1 {
+            self.draw_vaddr(r, addr::CUTSCENE_STAGE, HALF_W, sky_y);
+        }
+        if (phase & 3) == 0 {
+            self.draw_vaddr(r, addr::CUTSCENE_SPARKLES, HALF_W, sky_y);
+        }
+
+        // Mirrored concert stage floor + 13-musician orchestra (`0x11e26..0x11fe0`)
+        self.draw_vaddr_flip(r, addr::CUTSCENE_FLOOR_HALF, HALF_W, stage_y, 0);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_FLOOR_HALF, HALF_W - 1, stage_y, 1);
+        self.draw_vaddr(r, addr::CUTSCENE_ORCH_1, HALF_W - 37, stage_y + 74);
+        match phase % 3 {
+            0 => self.draw_vaddr(r, addr::CUTSCENE_ORCH_TOP_1, HALF_W - 37, stage_y + 74),
+            1 => self.draw_vaddr(r, addr::CUTSCENE_ORCH_2, HALF_W - 37, stage_y + 74),
+            _ => {}
+        }
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_CELLO, HALF_W - 25, stage_y + 109, 0);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_HORN, HALF_W - 69, stage_y + 127, 0);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_VIOLIN, HALF_W - 96, stage_y + 133, 0);
+        self.draw_vaddr_flip(
+            r,
+            addr::CUTSCENE_BAND_VIOLIN,
+            HALF_W - 120,
+            stage_y + 147,
+            0,
+        );
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, HALF_W - 51, stage_y + 152, 0);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, HALF_W - 78, stage_y + 158, 0);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, HALF_W - 102, stage_y + 172, 0);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_HORN, HALF_W + 69, stage_y + 127, 1);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_VIOLIN, HALF_W + 96, stage_y + 133, 1);
+        self.draw_vaddr_flip(
+            r,
+            addr::CUTSCENE_BAND_VIOLIN,
+            HALF_W + 120,
+            stage_y + 147,
+            1,
+        );
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, HALF_W + 51, stage_y + 152, 1);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, HALF_W + 78, stage_y + 158, 1);
+        self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, HALF_W + 102, stage_y + 172, 1);
+        let floor_h = self
+            .assets
+            .sprite(addr::CUTSCENE_FLOOR_HALF)
+            .map(|s| s.height as i32)
+            .unwrap_or(211);
+        if stage_y + floor_h < SCREEN_HEIGHT as i32 {
+            r.fill_rect(
+                0,
+                stage_y + floor_h,
+                SCREEN_WIDTH as i32,
+                SCREEN_HEIGHT as i32 - (stage_y + floor_h),
+                floor_gray,
+            );
+        }
+        if stage_y + 236 < SCREEN_HEIGHT as i32 + 60 {
+            self.draw_vaddr(r, addr::CUTSCENE_CONDUCTOR, HALF_W, stage_y + 236);
+        }
+
+        // Scrolling 15-line credits (`RO_0x1cb40`)
+        let scroll = self.state_frame * 2;
+        for (i, line) in CREDITS_LINES.iter().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            let cy = 360 + (i as i32) * 18 - scroll;
+            if (-12..=380).contains(&cy) {
+                let col = if i % 3 == 0 || i >= 13 { yellow } else { white };
+                r.draw_text_outlined(HALF_W, cy, line, col, navy, 1);
+            }
+        }
+        self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], SCREEN_WIDTH as i32 - 17, 383);
+        self.draw_vaddr(r, addr::BACK_ARROW, SCREEN_WIDTH as i32 - 17, 383);
     }
 
+    /// Exact Story Mode Cutscene Hub & World Map (`0x0a/4`, `0x112f2` + `0x0fdfe` + `0x119b8`):
+    /// - `song = 1, 4, 7` (`song % 3 == 1`): 45-frame stage background scroll + 8 marching Tuneys.
+    /// - `song = 0, 3, 6, 9` (`song % 3 == 0`): World Map with exact `5 - cleared_worlds` dark overlays;
+    ///   when `world_map_play_unlock_anim` is active (`song = 3, 6, 9`), plays the full 1:1 World Clear
+    ///   sequence (slide-up -> `BLUE_BIG_8` sparkle burst + Tuney hop -> `DrawImageEx` dark overlay fade ->
+    ///   7-step inter-world march to the newly unlocked island!).
+    /// - `song = 10` (after clearing Prince Shutter): Final World (Dark Moon) fade-out revealing all 4
+    ///   brightly restored islands -> Checkmark enters Grand Ending (`0x0a/5`).
     fn render_world_map(&mut self, r: &mut Renderer) {
+        let frame = self.state_frame;
+
+        // 1. Inter-Stage Background Scroll (`0x119b8..0x11baa`, `song = 1, 4, 7`)
+        if self.selected_song < 9 && self.selected_song % 3 == 1 {
+            self.render_stage_transition_scroll(r, frame);
+            return;
+        }
+
+        // 2. Story World Map Backdrop (`0x0fe46(0)` + `MENU_HEADER_STORY`)
         self.render_pink_stage_bg(r);
         self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
         self.draw_vaddr(r, addr::MENU_HEADER_STORY, 3, 3);
 
-        self.draw_vaddr(r, addr::WORLD_MAP_OCEAN, HALF_W, 400);
-        for &island in &addr::WORLD_MAP_ISLANDS {
-            self.draw_vaddr(r, island, HALF_W, 400);
+        let base_map_h = self
+            .assets
+            .sprite(self.world_map_spr(0))
+            .map(|s| s.height as i32)
+            .unwrap_or(352);
+        let slide_step = base_map_h / 5; // 352 / 5 = 70
+
+        // 3. Final World (World 4 / Dark Moon) Restored Cutscene (`0x113f6..0x115af`, `song == 10`)
+        if self.selected_song >= 10 {
+            if frame < 5 {
+                let y_base = SCREEN_HEIGHT as i32 + 4 * slide_step - frame * (slide_step + 2);
+                self.draw_world_map_base(r, y_base, 3);
+            } else {
+                self.draw_world_map_base(r, SCREEN_HEIGHT as i32, 4);
+                let sub = frame - 5;
+                let bob = (frame / 3) & 1;
+                let (tx, mut ty) = self.world_map_tuney_pos(3, bob);
+                if sub < 9 {
+                    // Draw Dark Moon overlay (`TBL_MAP[1]`) opaque for `sub 0..4`, then fade `sub 5..8`
+                    let overlay = self.world_map_spr(1);
+                    if sub < 5 {
+                        self.draw_vaddr(r, overlay, HALF_W, SCREEN_HEIGHT as i32);
+                    } else {
+                        let blend = BlendMode::from_u32((sub - 5) as u32);
+                        self.draw_vaddr_ex(r, overlay, HALF_W, SCREEN_HEIGHT as i32, 0, blend);
+                    }
+                    if (2..=4).contains(&sub) {
+                        let bi = (sub - 2) as usize;
+                        if let Some(&spark) = self.assets.blue_big_frames.get(bi) {
+                            self.draw_vaddr(r, spark, tx, ty);
+                        }
+                        ty -= addr::WORLD_MAP_CHEER_JUMP[bi];
+                    }
+                }
+                self.draw_world_map_standing_tuney(r, tx, ty, frame);
+            }
+            self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 223, 383);
+            self.draw_vaddr(r, addr::CHECK_ICON, 223, 383);
+            return;
         }
 
-        let song = self.songs[self.selected_song];
-        let (tx, ty) = WORLD_TUNEY_POS[song.world.min(3)];
-        let bob = if ((self.state_frame / 4) & 1) == 0 {
-            0
+        // 4. World Map & World Clear / Unlock Animation (`0x115b8..0x119b6`, `song = 0, 3, 6, 9`)
+        let w = (self.selected_song / 3).min(3);
+        let play_unlock = self.world_map_play_unlock_anim && w > 0;
+
+        // Exact `0x116b8` (`DrawWorldMap(400, SONG_IDX / 3)`): worlds `0..settled_cleared` are
+        // brightly restored and worlds `settled_cleared..4` remain covered by dark overlays.
+        let settled_cleared = if play_unlock {
+            w
         } else {
-            -4
+            w.max(self.save.story_continue_stage / 3).min(4)
         };
-        self.draw_vaddr(r, addr::CROWD_TUNEY_BACK, tx, ty + bob);
+
+        if frame < 5 {
+            // Exact `0x11674..0x116c6`: slide map up from bottom showing previous world still dark
+            let y_base = SCREEN_HEIGHT as i32 + 4 * slide_step - frame * (slide_step + 2);
+            let pre_cleared = if play_unlock {
+                w.saturating_sub(1)
+            } else {
+                settled_cleared
+            };
+            self.draw_world_map_base(r, y_base, pre_cleared);
+        } else {
+            self.draw_world_map_base(r, SCREEN_HEIGHT as i32, settled_cleared);
+
+            if play_unlock && frame < 14 {
+                // Exact `0x11754..0x11812` + `0x11502..0x1153c`:
+                // World `pw = w - 1` cleared! Sparkle burst (`sub=2..4`), then fade dark overlay (`sub=5..8`)!
+                let pw = w - 1;
+                let sub = frame - 5;
+                let overlay = self.world_map_spr(4 - pw);
+                if sub < 5 {
+                    self.draw_vaddr(r, overlay, HALF_W, SCREEN_HEIGHT as i32);
+                } else {
+                    let blend = BlendMode::from_u32((sub - 5) as u32);
+                    self.draw_vaddr_ex(r, overlay, HALF_W, SCREEN_HEIGHT as i32, 0, blend);
+                }
+
+                let bob = (frame / 3) & 1;
+                let (tx, mut ty) = self.world_map_tuney_pos(pw, bob);
+                if (2..=4).contains(&sub) {
+                    let bi = (sub - 2) as usize;
+                    if let Some(&spark) = self.assets.blue_big_frames.get(bi) {
+                        self.draw_vaddr(r, spark, tx, ty);
+                    }
+                    ty -= addr::WORLD_MAP_CHEER_JUMP[bi];
+                }
+                self.draw_world_map_standing_tuney(r, tx, ty, frame);
+            } else if play_unlock && frame < 21 {
+                // Exact `0x1181e..0x119b6`: 7-step inter-world march from `pw` to `w`!
+                let pw = w - 1;
+                let bob = (frame / 3) & 1;
+                let (x0, y0) = self.world_map_tuney_pos(pw, bob);
+                let (x1, y1) = self.world_map_tuney_pos(w, bob);
+                let t = frame - 14;
+                let tx = x0 - (t * (x0 - x1)) / 7;
+                let ty = y0 - (t * (y0 - y1)) / 7;
+                let flip = ((w & 1) ^ 1) as u32;
+                if let Some(&walk_va) = self.assets.world_map_walk.get((t.max(0) as usize) & 1) {
+                    self.draw_vaddr_flip(r, walk_va, tx, ty, flip);
+                }
+            } else {
+                // Exact `0x116e2..0x11752`: idle Tuney standing on current world `w`
+                let (tx, ty) = self.world_map_tuney_pos(w, frame & 1);
+                self.draw_world_map_standing_tuney(r, tx, ty, frame);
+            }
+        }
 
         // Exact Story World Map Checkmark START button at bottom-right (`(223, 383)`)
         self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 223, 383);
         self.draw_vaddr(r, addr::CHECK_ICON, 223, 383);
+    }
+
+    /// Exact `0x119b8..0x11baa` Stage Transition Scroll between Stage 1 and Stage 2 of the same world (`song = 1, 4, 7`).
+    fn render_stage_transition_scroll(&mut self, r: &mut Renderer, frame: i32) {
+        let next_idx = self.selected_song - self.selected_song / 3; // 1->1, 4->3, 7->5
+        let prev_idx = next_idx.saturating_sub(1);
+        let prev_bg = self.assets.level_bgs.get(prev_idx).copied().unwrap_or(0);
+        let next_bg = self.assets.level_bgs.get(next_idx).copied().unwrap_or(0);
+        let prev_h = self
+            .assets
+            .sprite(prev_bg)
+            .map(|s| s.height as i32)
+            .unwrap_or(SCREEN_HEIGHT as i32);
+
+        let scroll_y = if frame < 40 {
+            (frame * SCREEN_HEIGHT as i32) / 40 - SCREEN_HEIGHT as i32
+        } else {
+            0
+        };
+        if frame < 40 {
+            self.draw_vaddr(r, prev_bg, 0, scroll_y + prev_h);
+        }
+        self.draw_vaddr(r, next_bg, 0, scroll_y);
+
+        if frame < 40 {
+            let seq_idx = addr::STAGE_SCROLL_SEQ[(frame.max(0) as usize) & 7];
+            let tuney_h = self
+                .assets
+                .stage_scroll_tuneys
+                .first()
+                .copied()
+                .and_then(|va| self.assets.sprite(va))
+                .map(|s| s.height as i32)
+                .unwrap_or(39);
+            let ty = scroll_y - tuney_h + prev_h;
+            if let Some(&va) = self.assets.stage_scroll_tuneys.get(seq_idx) {
+                for i in 0..8i32 {
+                    self.draw_vaddr_ex(r, va, 28 + i * 30, ty, 0, BlendMode::Src75Dst25);
+                }
+                for i in 0..8i32 {
+                    self.draw_vaddr(r, va, 14 + i * 30, ty);
+                }
+            }
+        } else {
+            // Exact `0x11b22..0x11b9a`: 5-frame landing animation (`0x014A_6CAC`) + `RO_0x107070` shake
+            const LAND_SHAKE: [i32; 5] = [-5, 5, -2, 0, 0];
+            let land_i = ((frame - 40) as usize).min(4);
+            let shake_y = LAND_SHAKE[land_i];
+            if let Some(&va) = self.assets.stage_scroll_land.get(land_i) {
+                let ty = SCREEN_HEIGHT as i32 - 5 + shake_y;
+                for i in 0..8i32 {
+                    self.draw_vaddr_ex(r, va, 28 + i * 30, ty, 0, BlendMode::Src75Dst25);
+                }
+                for i in 0..8i32 {
+                    self.draw_vaddr(r, va, 14 + i * 30, ty);
+                }
+            }
+        }
     }
 
     /// Draw exact `76x76` clipped thumbnail (`0x12802`, `RO_0x1ce28`) at `(cx-38..cx+38, thumb_y..thumb_y+76)`.
@@ -2611,14 +2945,16 @@ impl MusicWorldGame {
                     r.draw_image_ex(spr, 151, box_y + 155, 0, blend, true);
                 }
             }
-            // Bottom buttons (`0x0f64e`): left = ReTRY `(43,382)`, right = NEXT/EXIT `(197,382)`
-            let right_lbl = if self.play_mode == PlayMode::Story {
-                addr::UI_TEXT_NEXT
+            // Bottom buttons (`0x0f64e`):
+            // - Story Mode: left = EXIT `(43,382)`, right = NEXT `(197,382)`
+            // - FreePlay / DJ / Crazy: left = ReTRY `(43,382)`, right = EXIT `(197,382)`
+            let (left_lbl, right_lbl) = if self.play_mode == PlayMode::Story {
+                (addr::UI_TEXT_EXIT, addr::UI_TEXT_NEXT)
             } else {
-                addr::UI_TEXT_EXIT
+                (addr::UI_TEXT_RETRY, addr::UI_TEXT_EXIT)
             };
             self.draw_vaddr(r, addr::START_PILL_BG, 43, 382);
-            self.draw_vaddr(r, addr::UI_TEXT_RETRY, 43, 382);
+            self.draw_vaddr(r, left_lbl, 43, 382);
             self.draw_vaddr(r, addr::START_PILL_BG, 197, 382);
             self.draw_vaddr(r, right_lbl, 197, 382);
         }
