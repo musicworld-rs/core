@@ -76,7 +76,7 @@ ES modules + wasm require an HTTP server (not `file://`). Controls match the des
 ## Credits & Acknowledgments
 
 - **Original Game:** *Music World* by **Com2uS** (LG Cookie / Cookie Fresh GS290, 2009) — original staff credited in-game: Mingyu Kim (Programmer), Jiyoung Shin (Designer), Hyungun Cho (Sound), and Sarah Choi (Q.A).
-- **LG GS290 / Cookie SoundFont (`LG GS290 Soundfont.sf2`):** **William B. Santos** ([willbsantos.weebly.com](http://willbsantos.weebly.com)), with ongoing accuracy reconstructions by **Buu342**.
+- **LG GS290 / Cookie SoundFont (`LG GS290 Soundfont.sf2`):** **William B. Santos**, with ongoing accuracy reconstructions by **Buu342**.
 - **Game Preservation, Reverse Engineering & Hardware Recordings:** **[Buu342](https://github.com/buu342)** ([Music World RE write-up](https://buu342.me/blog/projects/00-MusicWorldRE.html)) for preserving the game files, documenting the PXO4/sprite formats, and recording the lossless LG Cookie Fresh soundtrack for the community.
 - **LGUI:** External tool ([code.google.com/archive/p/lgui](https://code.google.com/archive/p/lgui/)) previously used by the preservation community to produce `uncompressed.pxo` (no LGUI code is used in `musicworld-rs`; `mw-pxo`'s decompressor is an independent clean-room Rust implementation).
 - **Open-Source Dependencies:** Built with Rust and the [`winit`](https://crates.io/crates/winit), [`softbuffer`](https://crates.io/crates/softbuffer), [`cpal`](https://crates.io/crates/cpal), [`claxon`](https://crates.io/crates/claxon), [`rustysynth`](https://crates.io/crates/rustysynth), [`hound`](https://crates.io/crates/hound), [`wasm-bindgen`](https://crates.io/crates/wasm-bindgen), and [`web-sys`](https://crates.io/crates/web-sys) crates.
