@@ -863,3 +863,35 @@ fn verify_all_menus_parity_dump() {
     game.render(&mut renderer);
     save_ppm("m15b_gameover", &renderer.fb);
 }
+
+#[test]
+fn verify_pause_button_click_stays_paused() {
+    if !Path::new(DEV_PXO).exists() {
+        eprintln!("Skipping verify_pause_button_click_stays_paused: no local MusicWorld.pxo");
+        return;
+    }
+    let pxo = PxoFile::open(DEV_PXO).expect("load DEV_PXO");
+    let mut game = MusicWorldGame::new(pxo).expect("init game");
+    game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
+    assert!(!game.session().unwrap().paused);
+
+    // Complete tap (Down + Up) on bottom-left Pause button (17, 383) must open Pause and stay paused.
+    game.on_touch(TouchAction::Down, 17, 383);
+    assert!(
+        !game.session().unwrap().paused,
+        "Pause should trigger on release so TouchUp does not immediately unpause"
+    );
+    game.on_touch(TouchAction::Up, 17, 383);
+    assert!(
+        game.session().unwrap().paused,
+        "Pause menu must remain open after releasing the Pause button"
+    );
+
+    // A second tap on the bottom-left Back/Pause button cleanly resumes.
+    game.on_touch(TouchAction::Down, 17, 383);
+    game.on_touch(TouchAction::Up, 17, 383);
+    assert!(
+        !game.session().unwrap().paused,
+        "Second tap should resume gameplay"
+    );
+}

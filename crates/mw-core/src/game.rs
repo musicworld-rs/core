@@ -1066,28 +1066,45 @@ impl MusicWorldGame {
             }
             // Exact 4-button Pause overlay (`0x17a48`, y = 170, 210, 250, 290)
             if (x - 120).abs() <= 90 && (y - 170).abs() <= 18 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                 self.toggle_pause();
             } else if (x - 120).abs() <= 90 && (y - 210).abs() <= 18 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                 self.inst_page = 0;
                 self.inst_from_story = false;
                 self.inst_from_pause = true;
                 self.enter_state(GameState::Instructions);
             } else if (x - 120).abs() <= 90 && (y - 250).abs() <= 18 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
                 self.settings_from_pause = true;
                 self.settings_sel_row = 1;
                 self.enter_state(GameState::Settings);
             } else if (x - 120).abs() <= 90 && (y - 290).abs() <= 18 {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuBack));
                 self.audio_queue.push(AudioCommand::StopBgm);
                 self.enter_state(GameState::MainMenu);
             } else if Self::hit_back_btn(x, y) {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuBack));
                 self.toggle_pause();
             }
             return;
         }
 
-        // Bottom-left Pause icon hitbox (`(17, 383)` matching Oracle!)
-        if action == TouchAction::Down && Self::hit_back_btn(x, y) {
-            self.toggle_pause();
+        // Bottom-left Pause icon hitbox (`(17, 383)` matching Oracle!).
+        // Trigger on TouchAction::Up (and swallow TouchAction::Down/Move on the button)
+        // so releasing the same click doesn't immediately fall through into the paused
+        // state's hit_back_btn handler and unpause on the next event.
+        if Self::hit_back_btn(x, y) {
+            if action == TouchAction::Up {
+                self.audio_queue
+                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
+                self.toggle_pause();
+            }
             return;
         }
 
