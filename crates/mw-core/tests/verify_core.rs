@@ -1144,3 +1144,112 @@ fn verify_story_mode_world_clear_and_unlocks() {
         "Story Mode Result left button (EXIT) must return to Main Menu"
     );
 }
+
+#[test]
+fn verify_all_four_boss_defeat_animations() {
+    let Some(pxo_path) = find_local_pxo() else {
+        eprintln!("Skipping verify_all_four_boss_defeat_animations: no local MusicWorld.pxo");
+        return;
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("load local PXO");
+    let mut game = MusicWorldGame::new(pxo).expect("init game");
+    let mut renderer = Renderer::new();
+
+    let dump_dir = std::env::var("MW_DUMP_BOSS_DEFEAT_DIR").ok();
+    if let Some(ref dir) = dump_dir {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let save_ppm = |name: &str, fb: &[u16]| {
+        if let Some(ref dir) = dump_dir {
+            let path = format!("{dir}/{name}.ppm");
+            let mut buf = format!("P6\n{} {}\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT).into_bytes();
+            buf.reserve(SCREEN_WIDTH * SCREEN_HEIGHT * 3);
+            for &c in fb {
+                let r = (((c >> 11) & 0x1F) * 255 / 31) as u8;
+                let g = (((c >> 5) & 0x3F) * 255 / 63) as u8;
+                let b = ((c & 0x1F) * 255 / 31) as u8;
+                buf.extend_from_slice(&[r, g, b]);
+            }
+            std::fs::write(&path, buf).expect("write boss defeat verify ppm");
+        }
+    };
+
+    assert_eq!(
+        game.assets.boss_explosions.len(),
+        8,
+        "BOSS_EXPLOSION_TABLE (0x013C_0784) must load 8 frames"
+    );
+    assert_eq!(
+        game.assets.boss_defeat_smoke.len(),
+        4,
+        "BOSS_DEFEAT_SMOKE_TABLE (0x013C_6578) must load 4 frames"
+    );
+
+    for &(song_idx, slug) in &[
+        (2usize, "flowercula"),
+        (5, "kongga"),
+        (8, "invader"),
+        (9, "shutter"),
+    ] {
+        game.start_song(PlayMode::Story, song_idx, Difficulty::Easy);
+        if let Some(sess) = game.session_mut() {
+            sess.cnt_perfect = 40;
+            sess.cnt_great_good = 5;
+            sess.total_hit_combo_pts = 45;
+            sess.total_notes_hit = 45;
+            sess.max_combo = 30;
+            sess.score = 12345;
+            sess.finished = true;
+        }
+        game.step_logic_tick(); // finishes stage -> Result (frame 0)
+        assert_eq!(game.state, GameState::Result);
+
+        let mut f06_fb = Vec::new();
+        let mut f16_fb = Vec::new();
+        let mut f24_fb = Vec::new();
+        let mut f28_fb = Vec::new();
+        let mut f40_fb = Vec::new();
+
+        for f in 1..=40 {
+            game.step_logic_tick();
+            if f == 6 {
+                // Tapping during explosion sequence (<22) must NOT skip Result.
+                game.on_touch(TouchAction::Up, 197, 382);
+                assert_eq!(
+                    game.state,
+                    GameState::Result,
+                    "{slug}: tapping during explosion sequence must not exit Result"
+                );
+            }
+            if matches!(f, 6 | 16 | 24 | 28 | 40) {
+                game.render(&mut renderer);
+                save_ppm(&format!("{slug}_f{f:02}"), &renderer.fb);
+                match f {
+                    6 => f06_fb = renderer.fb.clone(),
+                    16 => f16_fb = renderer.fb.clone(),
+                    24 => f24_fb = renderer.fb.clone(),
+                    28 => f28_fb = renderer.fb.clone(),
+                    40 => f40_fb = renderer.fb.clone(),
+                    _ => {}
+                }
+            }
+        }
+
+        assert_ne!(
+            f06_fb, f16_fb,
+            "{slug}: boss defeat animation must evolve between frame 6 and frame 16 (sinking + looping explosions + smoke)"
+        );
+        assert_ne!(
+            f16_fb, f24_fb,
+            "{slug}: frame 24 must transition from explosions to Result Card zoom-in"
+        );
+        assert_ne!(
+            f24_fb, f28_fb,
+            "{slug}: frame 28 must show springy Result Card zoom expansion"
+        );
+        assert_ne!(
+            f28_fb, f40_fb,
+            "{slug}: frame 40 must show settled Result Card with stats & Rank stamp"
+        );
+    }
+}

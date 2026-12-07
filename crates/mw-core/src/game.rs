@@ -9,7 +9,7 @@
 
 use crate::assets::{addr, AssetBank};
 use crate::audio::AudioCommand;
-use crate::boss::is_boss_song;
+use crate::boss::{is_boss_song, BossController};
 use crate::gameplay::{GameplaySession, PlayMode, StageResult};
 use crate::renderer::{BlendMode, ClipRect, Renderer};
 use crate::save::{HighScoreRecord, SaveData};
@@ -124,6 +124,101 @@ pub enum GameState {
     WorldUnlockCutscene,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct BossDefeatExplosion {
+    x: i32,
+    y: i32,
+    age: i32,
+}
+
+/// Exact `0x17962..0x17a26` + `0x0ed5a..0x0ee9e` Boss Defeat spectacle state:
+/// defeated boss sinking on the animated Hyperspace Tunnel with 7 looping staggered
+/// fireballs (`obj_type = 0x1e`), billowing bottom smoke (`0x013c6578`), sliding HUD,
+/// and springy Result Card zoom-in.
+#[derive(Debug, Clone)]
+struct BossDefeatAnim {
+    song_idx: usize,
+    boss: BossController,
+    explosions: [BossDefeatExplosion; 7],
+    rng_state: u32,
+}
+
+impl BossDefeatAnim {
+    fn next_rand(rng: &mut u32, lo: i32, hi: i32) -> i32 {
+        *rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let span = (hi - lo + 1).max(1) as u32;
+        lo + (((*rng >> 16) % span) as i32)
+    }
+
+    /// Exact `0x17980..0x179ea` & `0x0ea26..0x0ea88` explosion coordinate generator.
+    fn spawn_pos(song_idx: usize, boss: &BossController, rng: &mut u32) -> (i32, i32) {
+        if song_idx == 5 {
+            // Kongga: x = boss.x + Rand(20, 180), y = boss.y + Rand(0, 200)
+            let x = boss.x + Self::next_rand(rng, 20, 180);
+            let y = boss.y + Self::next_rand(rng, 0, 200);
+            (x, y)
+        } else {
+            // Flowercula (2), Space Invader (8), Prince Shutter (9):
+            // x = boss.x + Rand(10 - 120, 120 - 10)
+            // y = boss.y - (400 * 2) / 3 + Rand(0, 200)  (Invader: -= 200)
+            let x = boss.x + Self::next_rand(rng, 10 - HALF_W, HALF_W - 10);
+            let mut y = boss.y - ((SCREEN_HEIGHT as i32) * 2) / 3 + Self::next_rand(rng, 0, HALF_H);
+            if song_idx == 8 {
+                y -= 200;
+            }
+            (x, y)
+        }
+    }
+
+    fn new(song_idx: usize, mut boss: BossController) -> Self {
+        // Exact `0x0ed5e`: SetBossState(0) so defeated boss renders Phase 3 idle sprites.
+        boss.n_state = 0;
+        boss.frame_cnt = 0;
+        boss.sub_var2 = 0;
+        let mut rng_state = 0x9E37_79B9u32 ^ ((song_idx as u32).wrapping_mul(0x85EB_CA6B));
+        let mut explosions = [BossDefeatExplosion { x: 0, y: 0, age: 0 }; 7];
+        for (i, slot) in explosions.iter_mut().enumerate() {
+            let (x, y) = Self::spawn_pos(song_idx, &boss, &mut rng_state);
+            // Exact `0x17a00..0x17a1a`: initial staggered age = min(4, i) -> 0, 1, 2, 3, 4, 4, 4.
+            *slot = BossDefeatExplosion {
+                x,
+                y,
+                age: (i as i32).min(4),
+            };
+        }
+        Self {
+            song_idx,
+            boss,
+            explosions,
+            rng_state,
+        }
+    }
+
+    /// Exact `0x0ed5e..0x0edba` + `0x0ea18..0x0ea9c` per-tick update (20 Hz).
+    fn step(&mut self, state_frame: i32) {
+        self.boss.n_state = 0;
+        self.boss.frame_cnt = (self.boss.frame_cnt + 1) % 65_500;
+        // Exact `0x0ed64..0x0ed74`: boss sinks downward by `state_frame / 5` every frame.
+        if self.boss.y < 900 {
+            self.boss.y += state_frame / 5;
+        }
+        // Exact `0x0ea18..0x0ea9c`: explosions loop with duration = 10 (`0x0de40 -> 0x0e354`)
+        // during frames 0..21.
+        if state_frame < 22 {
+            for slot in &mut self.explosions {
+                if slot.age > 10 {
+                    let (x, y) = Self::spawn_pos(self.song_idx, &self.boss, &mut self.rng_state);
+                    slot.x = x;
+                    slot.y = y;
+                    slot.age = 0;
+                } else {
+                    slot.age += 1;
+                }
+            }
+        }
+    }
+}
+
 pub struct MusicWorldGame {
     pub assets: AssetBank,
     pub songs: [SongMeta; 10],
@@ -170,6 +265,7 @@ pub struct MusicWorldGame {
     jukebox_elapsed_ms: f64,
     session: Option<GameplaySession>,
     last_result: Option<StageResult>,
+    boss_defeat: Option<BossDefeatAnim>,
     result_rank_sfx_played: bool,
     audio_queue: Vec<AudioCommand>,
 }
@@ -219,6 +315,7 @@ impl MusicWorldGame {
             jukebox_elapsed_ms: 0.0,
             session: None,
             last_result: None,
+            boss_defeat: None,
             result_rank_sfx_played: false,
             audio_queue: Vec::new(),
         })
@@ -352,6 +449,7 @@ impl MusicWorldGame {
         self.audio_queue.append(&mut cmds);
         self.session = Some(sess);
         self.last_result = None;
+        self.boss_defeat = None;
         self.play_mode = mode;
         self.selected_song = song_idx;
         self.selected_diff = diff;
@@ -460,6 +558,14 @@ impl MusicWorldGame {
             GameState::Result => {
                 if let Some(res) = self.last_result {
                     if res.cleared {
+                        if let Some(defeat) = &mut self.boss_defeat {
+                            // Exact `0x192be -> 0x0f64e -> 0x0a6ae`: reset button & card zoom timer
+                            // when the 22-frame boss explosion sequence hands off to the Result Card.
+                            if self.state_frame == 22 {
+                                self.anim_step = 0;
+                            }
+                            defeat.step(self.state_frame);
+                        }
                         let sub = self.state_frame - 24;
                         if sub == 7 && res.accuracy_pct > 0 {
                             self.audio_queue.push(AudioCommand::PlayMidi {
@@ -481,6 +587,7 @@ impl MusicWorldGame {
 
     fn finish_stage(&mut self, cleared: bool) {
         let mut unlock_world_id = 0usize;
+        let mut boss_defeat = None;
         if let Some(sess) = &self.session {
             let res = sess.build_result();
             self.last_result = Some(res);
@@ -488,6 +595,9 @@ impl MusicWorldGame {
             let di = sess.chart.difficulty as usize;
 
             if cleared {
+                if is_boss_song(si) {
+                    boss_defeat = Some(BossDefeatAnim::new(si, sess.boss.clone()));
+                }
                 let rec = HighScoreRecord {
                     stat0: res.great_good,
                     stat1: res.perfect,
@@ -509,6 +619,7 @@ impl MusicWorldGame {
                 self.persist_save();
             }
         }
+        self.boss_defeat = boss_defeat;
         self.unlock_cutscene_world = unlock_world_id;
         self.result_rank_sfx_played = false;
         self.enter_state(GameState::Result);
@@ -1149,6 +1260,11 @@ impl MusicWorldGame {
                 self.audio_queue.push(AudioCommand::StopBgm);
                 self.enter_state(GameState::MainMenu);
             }
+            return;
+        }
+
+        // Don't allow skipping during the 22-frame boss defeat explosion sequence (`0x192be`).
+        if self.boss_defeat.is_some() && self.state_frame < 22 {
             return;
         }
 
@@ -2867,20 +2983,85 @@ impl MusicWorldGame {
             return;
         }
 
-        // Stage Clear (`0xed32`): Unlocked Level BG + 24-frame happy celebration, then Result Card!
-        let song_idx = self.selected_song.min(9);
-        let bg_va = if song_idx == 9 {
-            self.assets.tunnel_bgs.first().copied().unwrap_or(0)
+        // Stage Clear (`0xed32`):
+        // - Boss stages (`2, 5, 8, 9`): animated Hyperspace Tunnel + sinking defeated Boss +
+        //   sliding HP/Score HUD + 7 looping explosions + billowing bottom smoke (`frames 0..21`),
+        //   then springy Result Card zoom-in (`frames 22..29`), then full Result Card!
+        // - Non-boss stages: Unlocked Level BG + 24-frame happy celebration, then Result Card!
+        if let Some(defeat) = self.boss_defeat.clone() {
+            defeat
+                .boss
+                .render_bg(r, &mut self.assets, defeat.song_idx, 2, self.state_frame);
+            defeat.boss.render(
+                r,
+                &mut self.assets,
+                defeat.song_idx,
+                2,
+                100,
+                100,
+                self.state_frame,
+            );
+            // Exact `0x0ed7a..0x0ed8c`: slide HP gauge & score HUD upward by `-frame * 4`
+            if self.state_frame < 12 {
+                if let Some(sess) = &self.session {
+                    sess.render_hp_bar_offset(r, &mut self.assets, -self.state_frame * 4);
+                    sess.render_score_digits_at(r, &mut self.assets, 30 - self.state_frame * 4);
+                }
+            }
+            if self.state_frame < 22 {
+                // Exact `0x0d4b0..0x0d4d0`: 7 looping fiery explosions (`0x013c0784[age % 8]`)
+                if !self.assets.boss_explosions.is_empty() {
+                    let exp_len = self.assets.boss_explosions.len();
+                    for slot in &defeat.explosions {
+                        let idx = (slot.age.max(0) as usize) % exp_len;
+                        let va = self.assets.boss_explosions[idx];
+                        self.draw_vaddr(r, va, slot.x, slot.y);
+                    }
+                }
+                // Exact `0x0edbe..0x0edd6`: billowing bottom smoke (`0x013c6578[frame % 4]`) at `(120, 400)`
+                if !self.assets.boss_defeat_smoke.is_empty() {
+                    let smk_idx =
+                        (self.state_frame.max(0) as usize) % self.assets.boss_defeat_smoke.len();
+                    let va = self.assets.boss_defeat_smoke[smk_idx];
+                    self.draw_vaddr(r, va, HALF_W, SCREEN_HEIGHT as i32);
+                }
+                return;
+            }
+            // Exact `0x0edde..0x0ee46`: springy Result Card zoom-in (`step = 0..3 -> 1/3, 2/3, 3/3, 4/3`)
+            if self.anim_step < 4 {
+                let step = self.anim_step.clamp(0, 3);
+                let w = (234 * (step + 1)) / 3;
+                let h = (230 * (step + 1)) / 3;
+                let cx = HALF_W - w / 2 - 1;
+                let cy = HALF_H - h / 2 - 1;
+                self.draw_gloss_card(r, cx, cy, w, h);
+                // Exact growing bottom pill buttons (`0x0f684`, style 2 -> `btn_bg_40[16..20]`)
+                let pill_idx = (step.saturating_sub(1)).clamp(0, 3) as usize;
+                let pill_va = self
+                    .assets
+                    .btn_bg_40
+                    .get(16 + pill_idx)
+                    .copied()
+                    .unwrap_or(addr::START_PILL_BG);
+                self.draw_vaddr(r, pill_va, 43, 382);
+                self.draw_vaddr(r, pill_va, 197, 382);
+                return;
+            }
         } else {
-            let bg_idx = (song_idx - song_idx / 3 - usize::from(song_idx % 3 == 2)) % 6;
-            self.assets.level_bgs.get(bg_idx).copied().unwrap_or(0)
-        };
-        self.draw_vaddr(r, bg_va, 0, 0);
-        let pulse = ((self.state_frame / 4) as usize) & 1;
+            let song_idx = self.selected_song.min(9);
+            let bg_va = if song_idx == 9 {
+                self.assets.tunnel_bgs.first().copied().unwrap_or(0)
+            } else {
+                let bg_idx = (song_idx - song_idx / 3 - usize::from(song_idx % 3 == 2)) % 6;
+                self.assets.level_bgs.get(bg_idx).copied().unwrap_or(0)
+            };
+            self.draw_vaddr(r, bg_va, 0, 0);
+            let pulse = ((self.state_frame / 4) as usize) & 1;
 
-        if self.state_frame < 24 {
-            self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], HALF_W, 240);
-            return;
+            if self.state_frame < 24 {
+                self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], HALF_W, 240);
+                return;
+            }
         }
 
         let sub = self.state_frame - 24;

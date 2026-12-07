@@ -311,6 +311,7 @@ pub mod addr {
     pub const INVADER_MISSILE_TABLE: u32 = 0x015B_9AC8; // 21 ptrs: 20 growing missiles + [20] crosshair
     pub const INVADER_REFLECT_TABLE: u32 = 0x015B_9FCC; // 4 frames: reflected counter missile
     pub const BOSS_EXPLOSION_TABLE: u32 = 0x013C_0784; // 8 frames: explosion (Invader type=11 / 0x1e)
+    pub const BOSS_DEFEAT_SMOKE_TABLE: u32 = 0x013C_6578; // 4 frames: boss defeat ground smoke (240x101)
     pub const BOSS_SHUTTER_PARTS_TABLE: u32 = 0x015E_7860; // 34 parts (Stage 10: Prince Shutter)
     pub const BOSS_SHUTTER_GAS_TABLE: u32 = 0x015E_AF60; // 6 swirling green gas clouds
     pub const SHUTTER_LASER_TABLE: u32 = 0x015F_0AEC; // 5 ptrs: laser impact & electric sparks
@@ -385,6 +386,7 @@ pub struct AssetBank {
     pub invader_missiles: Vec<u32>,
     pub invader_reflect: Vec<u32>,
     pub boss_explosions: Vec<u32>,
+    pub boss_defeat_smoke: Vec<u32>,
     pub boss_shutter_parts: Vec<u32>,
     pub boss_shutter_gas: Vec<u32>,
     pub shutter_lasers: Vec<u32>,
@@ -480,6 +482,7 @@ impl AssetBank {
             invader_missiles: read_tbl(addr::INVADER_MISSILE_TABLE, 21),
             invader_reflect: read_tbl(addr::INVADER_REFLECT_TABLE, 4),
             boss_explosions: read_tbl(addr::BOSS_EXPLOSION_TABLE, 8),
+            boss_defeat_smoke: read_tbl(addr::BOSS_DEFEAT_SMOKE_TABLE, 4),
             boss_shutter_parts: read_tbl(addr::BOSS_SHUTTER_PARTS_TABLE, 34),
             boss_shutter_gas: read_tbl(addr::BOSS_SHUTTER_GAS_TABLE, 6),
             shutter_lasers: read_tbl(addr::SHUTTER_LASER_TABLE, 5),

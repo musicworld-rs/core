@@ -1943,15 +1943,21 @@ impl GameplaySession {
         }
     }
 
-    /// Exact `0x0a40a` Player HP Bar (`DrawImage(120, 0, HP_GAUGE_FRAME)`, 25 segments at `x = 31 + 8*i, y = 7`).
+    /// Exact `0x0a40a` Player HP Bar (`DrawImage(120, dy, HP_GAUGE_FRAME)`, 25 segments at `x = 31 + 8*i, y = 7 + dy`).
     fn render_hp_bar(&self, r: &mut Renderer, assets: &mut AssetBank) {
+        self.render_hp_bar_offset(r, assets, 0);
+    }
+
+    /// Exact `0x0a40a(0, dy)` Player HP Bar with vertical slide offset (used during Boss Defeat `0x0ed7a`).
+    pub fn render_hp_bar_offset(&self, r: &mut Renderer, assets: &mut AssetBank, dy: i32) {
         let mut bar_x0 = 31i32;
         if let Some(frame) = assets.sprite(addr::HP_GAUGE_FRAME) {
             bar_x0 = HALF_W - (frame.width as i32) / 2 + 29;
-            r.draw_sprite(frame, HALF_W, 0);
+            r.draw_sprite(frame, HALF_W, dy);
         }
         // Shutter poison gas blink (`0x0a498..0x0a4b4`)
-        let gas_blink_hide = self.is_boss_stage()
+        let gas_blink_hide = dy == 0
+            && self.is_boss_stage()
             && self.chart.song.index == 9
             && self.boss.n_state == 4
             && self.boss.attack_pattern < 2
@@ -1972,7 +1978,7 @@ impl GameplaySession {
                 .copied()
                 .unwrap_or(addr::HP_BAR_SEGMENTS[0]);
             if let Some(spr) = assets.sprite(va) {
-                r.draw_sprite(spr, bar_x0 + (i as i32) * 8, 7);
+                r.draw_sprite(spr, bar_x0 + (i as i32) * 8, 7 + dy);
             }
         }
     }
@@ -2959,11 +2965,10 @@ impl GameplaySession {
         }
     }
 
-    /// Exact `0x0b3f6` Right-aligned Score Digits at `y = 30` + Bottom-Left Pause button (`(17, 383)`).
-    fn render_score_hud(&self, r: &mut Renderer, assets: &mut AssetBank) {
+    /// Exact `0x0b3f6(y)` Right-aligned Score Digits (used at `y = 30` in gameplay and `30 - frame*4` in Boss Defeat).
+    pub fn render_score_digits_at(&self, r: &mut Renderer, assets: &mut AssetBank, y: i32) {
         let txt = self.score.to_string();
         let mut rx = SCREEN_WIDTH as i32 - 4;
-        let y = 30;
         let style_off = if self.score_pop_timer > 0 && (self.score_pop_timer & 1) == 1 {
             10
         } else {
@@ -2982,6 +2987,11 @@ impl GameplaySession {
                 r.draw_sprite(spr, rx + spr.anchor_x as i32, y + spr.anchor_y as i32);
             }
         }
+    }
+
+    /// Exact `0x0b3f6` Right-aligned Score Digits at `y = 30` + Bottom-Left Pause button (`(17, 383)`).
+    fn render_score_hud(&self, r: &mut Renderer, assets: &mut AssetBank) {
+        self.render_score_digits_at(r, assets, 30);
         // Exact bottom-left Pause button (`(17, 383)` matching Oracle!)
         if let Some(bg) = assets.sprite(addr::BACK_BTN_ANIM[3]) {
             r.draw_sprite(bg, 17, 383);
