@@ -184,10 +184,9 @@ impl SaveData {
     // Exact 4096-byte `MusicWorld.txt` Serialization (`0x0173ac40`)
     // -------------------------------------------------------------------------
     fn write_bank(words: &mut [u32; 1024], base: usize, bank: &[[HighScoreRecord; 10]; 3]) {
-        for d in 0..3 {
-            for s in 0..10 {
+        for (d, diff_row) in bank.iter().enumerate() {
+            for (s, &r) in diff_row.iter().enumerate() {
                 let off = base + d * DIFF_STRIDE_WORDS + s * REC_WORDS;
-                let r = bank[d][s];
                 words[off] = r.stat0;
                 words[off + 1] = r.stat1;
                 words[off + 2] = r.stat2;
@@ -200,10 +199,10 @@ impl SaveData {
 
     fn read_bank(words: &[u32; 1024], base: usize) -> [[HighScoreRecord; 10]; 3] {
         let mut bank = [[HighScoreRecord::default(); 10]; 3];
-        for d in 0..3 {
-            for s in 0..10 {
+        for (d, diff_row) in bank.iter_mut().enumerate() {
+            for (s, slot) in diff_row.iter_mut().enumerate() {
                 let off = base + d * DIFF_STRIDE_WORDS + s * REC_WORDS;
-                bank[d][s] = HighScoreRecord {
+                *slot = HighScoreRecord {
                     stat0: words[off],
                     stat1: words[off + 1],
                     stat2: words[off + 2],

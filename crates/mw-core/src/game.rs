@@ -189,7 +189,7 @@ impl MusicWorldGame {
         let assets = AssetBank::new(pxo);
         let save = save_path
             .as_ref()
-            .map(|p| SaveData::load_file(p))
+            .map(SaveData::load_file)
             .unwrap_or_default();
         let vol = ((save.volume * 7) / 5).min(7) as u8;
         Ok(Self {
@@ -326,10 +326,10 @@ impl MusicWorldGame {
                     self.selected_song = 0;
                 }
             }
-            GameState::HighScore => {
-                if self.hs_mode == PlayMode::DjMode && !DJ_SONGS.contains(&self.hs_song) {
-                    self.hs_song = 0;
-                }
+            GameState::HighScore
+                if self.hs_mode == PlayMode::DjMode && !DJ_SONGS.contains(&self.hs_song) =>
+            {
+                self.hs_song = 0;
             }
             _ => {}
         }
@@ -395,7 +395,7 @@ impl MusicWorldGame {
             }
             GameState::IntroCutscene => {
                 let phase = self.state_frame / 3;
-                if phase >= 65 && phase < 90 && (self.state_frame % 12) == 10 {
+                if (65..90).contains(&phase) && (self.state_frame % 12) == 10 {
                     self.audio_queue
                         .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
                 }
@@ -579,7 +579,7 @@ impl MusicWorldGame {
             return;
         }
         for i in 0..6 {
-            let cy = 105 + (i as i32) * 40;
+            let cy = 105 + i * 40;
             if (x - 120).abs() <= 90 && (y - cy).abs() <= 18 {
                 self.audio_queue
                     .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
@@ -855,10 +855,16 @@ impl MusicWorldGame {
                 .push(AudioCommand::PlayWav(WavSfx::MenuSwitch));
             return;
         }
-        let locked = self
-            .save
-            .is_song_locked(self.play_mode, self.selected_diff as usize, self.selected_song);
-        let start_y = if self.play_mode == PlayMode::DjMode { 343 } else { 313 };
+        let locked = self.save.is_song_locked(
+            self.play_mode,
+            self.selected_diff as usize,
+            self.selected_song,
+        );
+        let start_y = if self.play_mode == PlayMode::DjMode {
+            343
+        } else {
+            313
+        };
         let hit_start = (x - 120).abs() <= 90 && (y - start_y).abs() <= 26;
         let hit_card = (x - 120).abs() <= 45 && (y - 122).abs() <= 45;
         if !locked && (hit_start || hit_card) {
@@ -1295,7 +1301,7 @@ impl MusicWorldGame {
             if let Some(spr) = self.assets.sprite(tile) {
                 let x = 6 + (col as i32) * 44;
                 for row in 0..10 {
-                    r.draw_sprite(spr, x, 5 + (row as i32) * 44);
+                    r.draw_sprite(spr, x, 5 + row * 44);
                 }
             }
         }
@@ -1492,24 +1498,44 @@ impl MusicWorldGame {
                 let step = (self.state_frame / 5) % 5;
                 match step {
                     0 => {
-                        let va = self.assets.tuney_flight_frames.get(18).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(18)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, HALF_W, HALF_H + 89);
                         r.draw_circle(HALF_W, HALF_H + 89, 37, cyan);
                     }
                     1 => {
-                        let va = self.assets.tuney_flight_frames.get(22).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(22)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, HALF_W, HALF_H);
                         r.draw_circle(HALF_W, HALF_H, 36, bcyan);
                         r.draw_circle(HALF_W, HALF_H, 34, cyan);
                     }
                     2 => {
-                        let va = self.assets.tuney_flight_frames.get(26).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(26)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, HALF_W, HALF_H - 89);
                         draw_ripple_ring(r, HALF_W, HALF_H - 89);
                     }
                     _ => {
                         r.fill_circle(HALF_W, HALF_H - 89, 30, white);
-                        let va = self.assets.tuney_flight_frames.get(26).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(26)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, HALF_W, HALF_H - 89);
                         if step == 4 {
                             self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W, HALF_H - 89);
@@ -1578,23 +1604,43 @@ impl MusicWorldGame {
                 let step = (self.state_frame / 5) % 6;
                 match step {
                     0 => {
-                        let va = self.assets.tuney_flight_frames.get(18).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(18)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, x0, HALF_H + 89);
                         r.draw_circle(x0, HALF_H + 89, 37, cyan);
                     }
                     1 => {
-                        let va = self.assets.tuney_flight_frames.get(22).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(22)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, x0, HALF_H);
                         r.draw_circle(x0, HALF_H, 36, bcyan);
                     }
                     2 => {
-                        let va = self.assets.tuney_flight_frames.get(26).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(26)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, x0, y_top);
                         draw_ripple_ring(r, x0, y_top);
                     }
                     3 | 4 => {
                         r.fill_circle(x0, y_top, 30, white);
-                        let va = self.assets.tuney_flight_frames.get(26).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .tuney_flight_frames
+                            .get(26)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, x0, y_top);
                         if step == 4 {
                             self.draw_vaddr(r, addr::STYLUS_ICON, x0, y_top);
@@ -1625,7 +1671,12 @@ impl MusicWorldGame {
                     }
                     1 | 2 => {
                         r.fill_circle(HALF_W, HALF_H - 47, 30, white);
-                        let va = self.assets.scratch_inflate_frames.get(7).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .scratch_inflate_frames
+                            .get(7)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, HALF_W, HALF_H - 47);
                         if step == 2 {
                             self.draw_vaddr(r, addr::STYLUS_ICON, HALF_W, HALF_H - 47);
@@ -1636,7 +1687,12 @@ impl MusicWorldGame {
                         r.fill_circle(HALF_W, HALF_H - 47, 30, white);
                         let fidx = (4 + (step as usize) * 3)
                             .min(self.assets.scratch_inflate_frames.len().saturating_sub(1));
-                        let va = self.assets.scratch_inflate_frames.get(fidx).copied().unwrap_or(0);
+                        let va = self
+                            .assets
+                            .scratch_inflate_frames
+                            .get(fidx)
+                            .copied()
+                            .unwrap_or(0);
                         self.draw_vaddr(r, va, HALF_W, HALF_H - 47);
                         self.draw_vaddr(r, addr::DRAG_ARROW_RED, HALF_W - 60, HALF_H - 47);
                         self.draw_vaddr_flip(r, addr::DRAG_ARROW_RED, HALF_W + 60, HALF_H - 47, 1);
@@ -1679,7 +1735,11 @@ impl MusicWorldGame {
         self.draw_fraction_sprites(r, self.inst_page + 1, total_pages, slash_x, 339);
 
         // Left / Right navigation arrows (with subtle 2-frame wobble matching Oracle!)
-        let wob = if ((self.state_frame & 2) >> 1) != 0 { -3 } else { 0 };
+        let wob = if ((self.state_frame & 2) >> 1) != 0 {
+            -3
+        } else {
+            0
+        };
         if self.inst_page > 0 {
             self.draw_vaddr(r, addr::BACK_BTN_ANIM[3], 16 - wob, 54);
             self.draw_vaddr(r, addr::LEFT_ARROW, 16 - wob, 54);
@@ -1732,7 +1792,7 @@ impl MusicWorldGame {
             self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 171, y_off + 272, 1);
             self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 198, y_off + 278, 1);
             self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 222, y_off + 292, 1);
-            let cond = if phase >= 35 && phase < 45 {
+            let cond = if (35..45).contains(&phase) {
                 addr::CUTSCENE_CONDUCTOR_ALT
             } else {
                 addr::CUTSCENE_CONDUCTOR
@@ -1881,7 +1941,11 @@ impl MusicWorldGame {
 
         let song = self.songs[self.selected_song];
         let (tx, ty) = WORLD_TUNEY_POS[song.world.min(3)];
-        let bob = if ((self.state_frame / 4) & 1) == 0 { 0 } else { -4 };
+        let bob = if ((self.state_frame / 4) & 1) == 0 {
+            0
+        } else {
+            -4
+        };
         self.draw_vaddr(r, addr::CROWD_TUNEY_BACK, tx, ty + bob);
 
         // Exact Story World Map Checkmark START button at bottom-right (`(223, 383)`)
@@ -1955,9 +2019,9 @@ impl MusicWorldGame {
         self.draw_gloss_card(r, 22, 56, 196, 228);
 
         let song_idx = self.selected_song.min(9);
-        let locked = self
-            .save
-            .is_song_locked(self.play_mode, self.selected_diff as usize, song_idx);
+        let locked =
+            self.save
+                .is_song_locked(self.play_mode, self.selected_diff as usize, song_idx);
         self.render_song_thumbnail(r, song_idx, locked);
 
         let (disp_idx, disp_total, slash_x) = if self.play_mode == PlayMode::DjMode {
@@ -1996,7 +2060,11 @@ impl MusicWorldGame {
         self.draw_vaddr(r, addr::RIGHT_ARROW, 218, 182);
 
         if !locked {
-            let start_y = if self.play_mode == PlayMode::DjMode { 343 } else { 313 };
+            let start_y = if self.play_mode == PlayMode::DjMode {
+                343
+            } else {
+                313
+            };
             self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, start_y);
             self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, start_y);
         }

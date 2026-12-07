@@ -72,10 +72,10 @@ impl BossController {
     /// Exact `FUNC 0x0fcc0` (`InitBoss`).
     pub fn new(song_idx: usize) -> Self {
         let (x, y, w) = match song_idx {
-            2 => (119, SCREEN_HEIGHT as i32, 1),          // Flowercula
-            5 => (12, SCREEN_HEIGHT as i32 - 320, 215),   // Kongga (y = 80, w = 215)
-            8 => (120, SCREEN_HEIGHT as i32 + 140, 0),    // Invader (y = 540, w = 0)
-            9 => (120, SCREEN_HEIGHT as i32, 0),          // Shutter (y = 400, w = 0)
+            2 => (119, SCREEN_HEIGHT as i32, 1),        // Flowercula
+            5 => (12, SCREEN_HEIGHT as i32 - 320, 215), // Kongga (y = 80, w = 215)
+            8 => (120, SCREEN_HEIGHT as i32 + 140, 0),  // Invader (y = 540, w = 0)
+            9 => (120, SCREEN_HEIGHT as i32, 0),        // Shutter (y = 400, w = 0)
             _ => (120, SCREEN_HEIGHT as i32, 0),
         };
         Self {
@@ -270,17 +270,16 @@ impl BossController {
                         8 => {
                             let pat = self.attack_pattern.clamp(0, 2) as usize;
                             let interval = INVADER_SPAWN_INTERVAL[pat].max(1);
-                            if self.sub_var1 < self.attack_target && (self.frame_cnt % interval) == 0
+                            if self.sub_var1 < self.attack_target
+                                && (self.frame_cnt % interval) == 0
                             {
                                 out.spawn_invader_missile = Some((self.sub_var1, pat as i32));
                                 self.sub_var1 += 1;
                             }
                         }
-                        9 => {
-                            if (self.frame_cnt & 3) == 0 && self.attack_pattern < 2 {
-                                let rem = (self.attack_target - self.attack_progress).max(0);
-                                out.damage_player += rem / 3 + 1;
-                            }
+                        9 if (self.frame_cnt & 3) == 0 && self.attack_pattern < 2 => {
+                            let rem = (self.attack_target - self.attack_progress).max(0);
+                            out.damage_player += rem / 3 + 1;
                         }
                         _ => {}
                     }
@@ -311,10 +310,8 @@ impl BossController {
             let triggered = if right_zone && self.sub_var1 == 0 {
                 self.sub_var1 = 1;
                 true
-            } else if !right_zone {
-                true
             } else {
-                false
+                !right_zone
             };
             if triggered {
                 self.attack_progress += 1;
@@ -375,6 +372,7 @@ impl BossController {
     }
 
     /// Exact `0x0a35e` (`DrawBoss`) dispatching to all 4 bosses.
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         r: &mut Renderer,
@@ -452,7 +450,14 @@ impl BossController {
                         Self::draw_flw(r, assets, 13, x, yc, 0);
                     }
                     for i in 0..2 {
-                        Self::draw_flw(r, assets, 3, x + i * (w + 3 * f), yc + 4 * f + 13, i as u32);
+                        Self::draw_flw(
+                            r,
+                            assets,
+                            3,
+                            x + i * (w + 3 * f),
+                            yc + 4 * f + 13,
+                            i as u32,
+                        );
                     }
                     Self::draw_flw(r, assets, 14, x, yc + 4 * f - 11, 0);
                 } else {
@@ -715,7 +720,7 @@ impl BossController {
                 Self::draw_kng(r, assets, 21, x, y + 1, 0);
                 Self::draw_kng(r, assets, 23, x, y + 3, 0);
             }
-            2 | 3 | 4 => {
+            2..=4 => {
                 // States 2/3 (0x08b0c..0x08d54) and 4 (0x08d56..0x08f96)
                 let t = if self.n_state == 4 {
                     (((self.frame_cnt - 1).max(0) / 3) % 4) + 2
@@ -847,7 +852,9 @@ impl BossController {
                     for i in 0..2 {
                         let px = HALF_W - i;
                         match p {
-                            0 => Self::draw_inv_p(r, assets, 23, px, 0, i as u32, BlendMode::Opaque),
+                            0 => {
+                                Self::draw_inv_p(r, assets, 23, px, 0, i as u32, BlendMode::Opaque)
+                            }
                             1 => Self::draw_inv_p(
                                 r,
                                 assets,
@@ -944,7 +951,7 @@ impl BossController {
             2 => {
                 // State 2 — Windup / Mecha Zoom-In (0x09c20..0x09d08)
                 let s = (self.frame_cnt >> 2) & 7;
-                if matches!(s, 1 | 2 | 3) {
+                if matches!(s, 1..=3) {
                     for i in 0..2 {
                         Self::draw_inv_p(r, assets, 22, HALF_W - i, 0, i as u32, BlendMode::Opaque);
                     }
@@ -1072,7 +1079,11 @@ impl BossController {
                 let f = step % 7;
                 if f < 4 {
                     Self::draw_sht(r, assets, 16 + (f % 2), x, y, 0);
-                    let sub = if self.attack_pattern < 2 { 25 + f } else { 21 + f };
+                    let sub = if self.attack_pattern < 2 {
+                        25 + f
+                    } else {
+                        21 + f
+                    };
                     Self::draw_sht(r, assets, sub, x, y, 0);
                 } else {
                     for i in 0..2 {

@@ -4,6 +4,8 @@ crates/mw-web/pkg/
 *.pxo
 *.sf2
 *.flac
+*.mp3
+*.mptm
 *.wav
 *.mid
 *.ppm

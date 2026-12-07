@@ -189,7 +189,7 @@ pub fn decompress_pxo(raw: &[u8]) -> Result<Vec<u8>> {
         return Err(PxoError::TooSmall(raw.len()));
     }
     let total_uncompressed = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
-    if total_uncompressed < 0x30 || total_uncompressed > 64 * 1024 * 1024 {
+    if !(0x30..=64 * 1024 * 1024).contains(&total_uncompressed) {
         return Err(PxoError::DecompressionFailed(format!(
             "implausible uncompressed size {} in header",
             total_uncompressed
@@ -197,7 +197,7 @@ pub fn decompress_pxo(raw: &[u8]) -> Result<Vec<u8>> {
     }
 
     let mut out = Vec::with_capacity(total_uncompressed);
-    let num_pages = (raw.len() + PAGE_SIZE - 1) / PAGE_SIZE;
+    let num_pages = raw.len().div_ceil(PAGE_SIZE);
 
     for page_idx in 0..num_pages {
         let start = page_idx * PAGE_SIZE;

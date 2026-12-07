@@ -111,7 +111,7 @@ pub struct ChartEvent {
 
 impl ChartEvent {
     pub fn is_playable(&self) -> bool {
-        matches!(self.event_type, 1 | 2 | 3 | 4)
+        matches!(self.event_type, 1..=4)
     }
 
     pub fn screen_x(&self) -> i32 {
@@ -255,7 +255,9 @@ pub fn load_chart_cs(
         .read_i32(EVENT_COUNT_TABLE_ADDR + chart_idx * 4)?
         .clamp(0, MAX_NOTES_PER_CHART as i32) as usize;
     let total_notes = pxo.read_i32(NOTE_COUNT_TABLE_ADDR + chart_idx * 4)?.max(1);
-    let dj_extra_notes = pxo.read_i32(DJ_EXTRA_COUNT_TABLE_ADDR + chart_idx * 4)?.max(0);
+    let dj_extra_notes = pxo
+        .read_i32(DJ_EXTRA_COUNT_TABLE_ADDR + chart_idx * 4)?
+        .max(0);
     let mut events = Vec::with_capacity(event_count);
 
     for k in 0..event_count {
@@ -275,8 +277,14 @@ pub fn load_chart_cs(
         let target_y_pct = pxo.read_i32(addr + 36)?;
         let extra = pxo.read_i32(addr + 40)?;
 
-        let base_time_cs =
-            calc_event_time_cs(measure, sub_num, sub_den, song.bpm, song.lead_offset_10ms, 0);
+        let base_time_cs = calc_event_time_cs(
+            measure,
+            sub_num,
+            sub_den,
+            song.bpm,
+            song.lead_offset_10ms,
+            0,
+        );
         let time_cs = base_time_cs + user_sync_cs;
 
         events.push(ChartEvent {

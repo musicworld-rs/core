@@ -117,7 +117,7 @@ impl WavSfx {
 }
 
 /// Parse an embedded Standard MIDI File (`MThd` + `MTrk` chunks) at `vaddr`.
-pub fn extract_midi<'a>(pxo: &'a PxoFile, track: MidiTrack) -> Result<&'a [u8]> {
+pub fn extract_midi(pxo: &PxoFile, track: MidiTrack) -> Result<&[u8]> {
     let va = track.vaddr();
     let tail = pxo.slice_from(va)?;
     if tail.len() < 14 || &tail[0..4] != b"MThd" {
@@ -140,7 +140,7 @@ pub fn extract_midi<'a>(pxo: &'a PxoFile, track: MidiTrack) -> Result<&'a [u8]> 
 }
 
 /// Parse an embedded RIFF WAV chunk at `vaddr`.
-pub fn extract_wav<'a>(pxo: &'a PxoFile, sfx: WavSfx) -> Result<&'a [u8]> {
+pub fn extract_wav(pxo: &PxoFile, sfx: WavSfx) -> Result<&[u8]> {
     let va = sfx.vaddr();
     let tail = pxo.slice_from(va)?;
     if tail.len() < 12 || &tail[0..4] != b"RIFF" || &tail[8..12] != b"WAVE" {

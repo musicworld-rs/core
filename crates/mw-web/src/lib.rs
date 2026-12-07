@@ -30,7 +30,11 @@ impl MusicWorldWeb {
     ) -> Result<MusicWorldWeb, JsValue> {
         let pxo = PxoFile::from_bytes(pxo_bytes)
             .map_err(|e| JsValue::from_str(&format!("PXO parse failed: {e}")))?;
-        let sf2 = if sf2_bytes.is_empty() { None } else { Some(sf2_bytes) };
+        let sf2 = if sf2_bytes.is_empty() {
+            None
+        } else {
+            Some(sf2_bytes)
+        };
         let audio = WebAudio::new(&pxo, sf2).map_err(|e| JsValue::from_str(&e))?;
         let game = MusicWorldGame::new(pxo)
             .map_err(|e| JsValue::from_str(&format!("game init failed: {e}")))?;
@@ -122,8 +126,7 @@ impl MusicWorldWeb {
 
     fn present(&mut self) {
         let fb = &self.renderer.fb;
-        for i in 0..fb.len() {
-            let px = fb[i];
+        for (i, &px) in fb.iter().enumerate() {
             let r5 = ((px >> 11) & 0x1F) as u8;
             let g6 = ((px >> 5) & 0x3F) as u8;
             let b5 = (px & 0x1F) as u8;

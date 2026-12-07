@@ -5,7 +5,9 @@ use mw_core::gameplay::{
 };
 use mw_core::renderer::{blend_rgb565, BlendMode};
 use mw_core::save::{HighScoreRecord, SAVE_FILE_BYTES, SAVE_MAGIC};
-use mw_core::{GameState, MusicWorldGame, Renderer, SaveData, TouchAction, SCREEN_HEIGHT, SCREEN_WIDTH};
+use mw_core::{
+    GameState, MusicWorldGame, Renderer, SaveData, TouchAction, SCREEN_HEIGHT, SCREEN_WIDTH,
+};
 use mw_pxo::songs::{load_chart_with_sync_idx, load_song_table, Difficulty};
 use mw_pxo::PxoFile;
 use std::path::Path;
@@ -148,7 +150,10 @@ fn verify_save_format_1to1_and_unlock_predicates() {
 
     let bytes = save.to_bytes();
     assert_eq!(bytes.len(), SAVE_FILE_BYTES);
-    assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), SAVE_MAGIC);
+    assert_eq!(
+        u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+        SAVE_MAGIC
+    );
     // Word 0x21 + 4 = word 0x25 (byte 0x94): Easy Song 0 high_score
     let w25 = u32::from_le_bytes(bytes[0x25 * 4..0x26 * 4].try_into().unwrap());
     assert_eq!(w25, 12_345);
@@ -266,7 +271,10 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
         sess_b.on_pointer_down(bx, by);
         sess_b.on_pointer_up();
         if tap_num < 2 {
-            assert_eq!(sess_b.slots[bi].obj_type, 2, "Big Tuney stays alive on tap {tap_num}");
+            assert_eq!(
+                sess_b.slots[bi].obj_type, 2,
+                "Big Tuney stays alive on tap {tap_num}"
+            );
             assert_eq!(sess_b.slots[bi].hit_count, tap_num + 1);
             assert!(
                 (0..10).any(|i| sess_b.slots[i].obj_type == 0x10),
@@ -278,8 +286,8 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     }
 
     // 5. Bonus Scratch (`type=3`) grab + 24 rubs -> BONUS_BURST_4 (`0x15`) + score!
-    let chart_s3 =
-        load_chart_with_sync_idx(&pxo, songs[0], Difficulty::Normal, 2).expect("load song 0 normal");
+    let chart_s3 = load_chart_with_sync_idx(&pxo, songs[0], Difficulty::Normal, 2)
+        .expect("load song 0 normal");
     let (mut sess_s, _) = GameplaySession::new(PlayMode::FreePlay, chart_s3.clone());
     sess_s.god_mode = true;
     let mut scratch_slot = None;
@@ -298,7 +306,11 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
         let sy = sess_s.slots[si].cur_y() as i32;
         let score_before = sess_s.score;
         sess_s.on_pointer_down(sx, sy);
-        assert_eq!(sess_s.active_hold_slot, Some(si), "Scratch must grab on TouchDown");
+        assert_eq!(
+            sess_s.active_hold_slot,
+            Some(si),
+            "Scratch must grab on TouchDown"
+        );
         for rub in 0..30 {
             let rx = if rub % 2 == 0 { 60 } else { 180 };
             sess_s.on_pointer_move(rx, sy);
@@ -307,9 +319,18 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
             }
         }
         sess_s.on_pointer_up();
-        assert_eq!(sess_s.slots[si].obj_type, 0, "Scratch must pop after 24 rubs");
-        assert!(sess_s.score > score_before + 100, "Scratch pop must award bonus score");
-        assert!((0..10).any(|i| sess_s.slots[i].obj_type == 0x15), "must spawn BONUS_BURST_4");
+        assert_eq!(
+            sess_s.slots[si].obj_type, 0,
+            "Scratch must pop after 24 rubs"
+        );
+        assert!(
+            sess_s.score > score_before + 100,
+            "Scratch pop must award bonus score"
+        );
+        assert!(
+            (0..10).any(|i| sess_s.slots[i].obj_type == 0x15),
+            "must spawn BONUS_BURST_4"
+        );
     }
 
     // 6. Drag (`type=4`) grab + follow arch within 80px -> completes cleanly!
@@ -330,7 +351,11 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
     let dx0 = sess_d.slots[di].x as i32;
     let dy0 = sess_d.slots[di].cur_y() as i32;
     sess_d.on_pointer_down(dx0, dy0);
-    assert_eq!(sess_d.active_hold_slot, Some(di), "Drag must latch on TouchDown");
+    assert_eq!(
+        sess_d.active_hold_slot,
+        Some(di),
+        "Drag must latch on TouchDown"
+    );
     let perf_before = sess_d.cnt_perfect;
     for _ in 0..100 {
         if sess_d.slots[di].obj_type == 0 {
@@ -342,8 +367,15 @@ fn verify_parabolic_physics_and_all_note_mechanics() {
         sess_d.step_logic_tick(None, &mut cmds);
     }
     sess_d.on_pointer_up();
-    assert_eq!(sess_d.slots[di].obj_type, 0, "Drag must complete along arch");
-    assert_eq!(sess_d.cnt_perfect, perf_before + 1, "Drag completion must award Perfect");
+    assert_eq!(
+        sess_d.slots[di].obj_type, 0,
+        "Drag must complete along arch"
+    );
+    assert_eq!(
+        sess_d.cnt_perfect,
+        perf_before + 1,
+        "Drag completion must award Perfect"
+    );
 }
 
 #[test]
@@ -363,13 +395,19 @@ fn verify_all_four_bosses_state_machines_and_rendering() {
             game.step_logic_tick();
             game.render(&mut renderer);
         }
-        assert!(renderer.fb.iter().any(|&p| p != 0), "Boss Siren must render");
+        assert!(
+            renderer.fb.iter().any(|&p| p != 0),
+            "Boss Siren must render"
+        );
 
         for _ in 0..30 {
             game.step_logic_tick();
         }
         game.render(&mut renderer);
-        assert!(renderer.fb.iter().any(|&p| p != 0), "Boss Comic must render");
+        assert!(
+            renderer.fb.iter().any(|&p| p != 0),
+            "Boss Comic must render"
+        );
 
         // Test all 5 boss states (Idle Ph1/2/3, Hit, Windup, Laugh, Active Attack)
         game.start_song(PlayMode::Story, song_idx, Difficulty::Easy);
@@ -407,7 +445,9 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
             let _ = std::fs::create_dir_all(dir);
             let path = Path::new(dir).join(format!("{name}.ppm"));
             let mut buf = Vec::with_capacity(32 + SCREEN_WIDTH * SCREEN_HEIGHT * 3);
-            buf.extend_from_slice(format!("P6\n{} {}\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT).as_bytes());
+            buf.extend_from_slice(
+                format!("P6\n{} {}\n255\n", SCREEN_WIDTH, SCREEN_HEIGHT).as_bytes(),
+            );
             for &px in fb {
                 let r5 = ((px >> 11) & 0x1F) as u8;
                 let g6 = ((px >> 5) & 0x3F) as u8;
@@ -426,17 +466,23 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
     save_ppm("01_splash", &renderer.fb);
 
     game.enter_state(GameState::Title);
-    for _ in 0..8 { game.step_logic_tick(); }
+    for _ in 0..8 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("02_title", &renderer.fb);
 
     game.enter_state(GameState::MainMenu);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("03_main_menu", &renderer.fb);
 
     game.enter_state(GameState::GameMode);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("04_game_mode", &renderer.fb);
 
@@ -448,14 +494,18 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
 
     game.play_mode = PlayMode::FreePlay;
     game.enter_state(GameState::Difficulty);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("05_difficulty", &renderer.fb);
 
     game.selected_diff = Difficulty::Easy;
     game.selected_song = 0;
     game.enter_state(GameState::SongSelect);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("06_song_select_s1", &renderer.fb);
 
@@ -464,17 +514,23 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
     save_ppm("06b_song_select_s3_flowercula", &renderer.fb);
 
     game.enter_state(GameState::JukeBox);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("07_jukebox", &renderer.fb);
 
     game.enter_state(GameState::Settings);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("08_settings", &renderer.fb);
 
     game.enter_state(GameState::Instructions);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("09_instructions_p1", &renderer.fb);
 
@@ -491,12 +547,16 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
 
     // Gameplay renders: Normal Puzzle, DJ Mode, and all 4 Bosses
     game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
-    for _ in 0..120 { game.step_logic_tick(); }
+    for _ in 0..120 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("12_gameplay_s1_puzzle", &renderer.fb);
 
     game.start_song(PlayMode::DjMode, 0, Difficulty::Easy);
-    for _ in 0..120 { game.step_logic_tick(); }
+    for _ in 0..120 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("13_gameplay_dj_mode", &renderer.fb);
 
@@ -507,7 +567,9 @@ fn verify_full_ui_navigation_and_optional_parity_dump() {
         (9, "17_boss_shutter"),
     ] {
         game.start_song(PlayMode::Story, si, Difficulty::Easy);
-        for _ in 0..20 { game.step_logic_tick(); }
+        for _ in 0..20 {
+            game.step_logic_tick();
+        }
         game.render(&mut renderer);
         save_ppm(name, &renderer.fb);
     }
@@ -556,26 +618,34 @@ fn verify_all_menus_parity_dump() {
 
     // 2. Title
     game.enter_state(GameState::Title);
-    for _ in 0..8 { game.step_logic_tick(); }
+    for _ in 0..8 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m02_title", &renderer.fb);
 
     // 3. Main Menu
     game.enter_state(GameState::MainMenu);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m03_main_menu", &renderer.fb);
 
     // 4. Story Continue
     game.enter_state(GameState::StoryContinue);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m04_story_continue", &renderer.fb);
 
     // 5. Game Mode (locked & unlocked)
     game.set_unlock_all(false);
     game.enter_state(GameState::GameMode);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m05_gamemode_locked", &renderer.fb);
 
@@ -587,7 +657,9 @@ fn verify_all_menus_parity_dump() {
     game.set_unlock_all(false);
     game.play_mode = PlayMode::Story;
     game.enter_state(GameState::Difficulty);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m06_diff_locked", &renderer.fb);
 
@@ -601,7 +673,9 @@ fn verify_all_menus_parity_dump() {
     game.selected_diff = Difficulty::Easy;
     game.selected_song = 0;
     game.enter_state(GameState::SongSelect);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m07_songselect_locked", &renderer.fb);
 
@@ -630,19 +704,25 @@ fn verify_all_menus_parity_dump() {
     game.play_mode = PlayMode::DjMode;
     game.selected_song = 0;
     game.enter_state(GameState::SongSelect);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m07d_songselect_dj", &renderer.fb);
 
     // 8. JukeBox
     game.enter_state(GameState::JukeBox);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m08_jukebox", &renderer.fb);
 
     // 9. Settings (Row 1 Vibration, Row 2 Note Sync, Row 3 Sound Sync)
     game.enter_state(GameState::Settings);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m09_settings_r1", &renderer.fb);
 
@@ -658,7 +738,9 @@ fn verify_all_menus_parity_dump() {
 
     // 10. Instructions (All 6 pages!)
     game.enter_state(GameState::Instructions);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     for p in 0..6 {
         game.step_logic_tick();
         game.render(&mut renderer);
@@ -670,23 +752,31 @@ fn verify_all_menus_parity_dump() {
 
     // 11. High Scores (Mode, Diff, Viewer)
     game.enter_state(GameState::HighScoreMode);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m11_hs_mode", &renderer.fb);
 
     game.enter_state(GameState::HighScoreDiff);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m11b_hs_diff", &renderer.fb);
 
     game.enter_state(GameState::HighScore);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m11c_hs_view", &renderer.fb);
 
     // 12. Pause Overlay
     game.start_song(PlayMode::FreePlay, 0, Difficulty::Easy);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.toggle_pause();
     game.render(&mut renderer);
     save_ppm("m12_pause", &renderer.fb);
@@ -694,7 +784,9 @@ fn verify_all_menus_parity_dump() {
     // 13. World Map & Boss Siren
     game.selected_song = 0;
     game.enter_state(GameState::WorldMap);
-    for _ in 0..10 { game.step_logic_tick(); }
+    for _ in 0..10 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m13_world_map", &renderer.fb);
 
@@ -722,7 +814,9 @@ fn verify_all_menus_parity_dump() {
         sess.finished = true;
     }
     game.step_logic_tick(); // transitions to Result (cleared)
-    for _ in 0..45 { game.step_logic_tick(); }
+    for _ in 0..45 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m15_result_clear", &renderer.fb);
 
@@ -733,7 +827,9 @@ fn verify_all_menus_parity_dump() {
         sess.failed = true;
     }
     game.step_logic_tick(); // transitions to Result (failed = Game Over)
-    for _ in 0..15 { game.step_logic_tick(); }
+    for _ in 0..15 {
+        game.step_logic_tick();
+    }
     game.render(&mut renderer);
     save_ppm("m15b_gameover", &renderer.fb);
 }

@@ -626,6 +626,7 @@ impl Renderer {
 
     /// Render one glyph: solid ink plus (when `smooth`) half-coverage convex corners,
     /// blended over the background to reproduce the oracle's anti-aliased edges.
+    #[allow(clippy::too_many_arguments)]
     fn draw_glyph(
         &mut self,
         face: &font::FontFace,
@@ -638,7 +639,11 @@ impl Renderer {
     ) {
         let w = face.width as i32;
         let h = face.height as i32;
-        let (gy0, gy1, gx0, gx1) = if smooth { (-1, h, -1, w) } else { (0, h - 1, 0, w - 1) };
+        let (gy0, gy1, gx0, gx1) = if smooth {
+            (-1, h, -1, w)
+        } else {
+            (0, h - 1, 0, w - 1)
+        };
         for gy in gy0..=gy1 {
             for gx in gx0..=gx1 {
                 let a = glyph_coverage(face, ch, gx, gy, smooth);

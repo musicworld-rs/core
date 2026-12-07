@@ -136,6 +136,7 @@ pub enum Judgment {
 /// - `tier = 0` (Great/Good): `B + c/2`
 /// - `tier = 1` (Perfect): `2*B + c/2`
 /// - `tier = 2` (Fever, `display_combo >= 10` before inc): `(2*B + c/2) * ((c - 10)/20 + 2)`
+///
 /// where `B` is `10` (Tap), `15` (Big Tuney), `20` (Drag), and `c = display_combo` after increment.
 pub fn calc_original_score_tier(tier: u8, note_type: i32, display_combo_after: u32) -> u32 {
     let base: u32 = match note_type {
@@ -676,9 +677,9 @@ impl GameplaySession {
     // Slot Allocation (`0x0d7ac`, `0x0da0c`, `0x0e3c8`) & Despawn (`0x0d76c`)
     // -------------------------------------------------------------------------
     fn alloc_slot(&mut self, start: usize, end: usize) -> usize {
-        for i in start..end {
-            if self.slots[i].obj_type == 0 {
-                self.slots[i].clear();
+        for (i, slot) in self.slots.iter_mut().enumerate().take(end).skip(start) {
+            if slot.obj_type == 0 {
+                slot.clear();
                 return i;
             }
         }
@@ -883,13 +884,7 @@ impl GameplaySession {
 
             let obj_type = match ev.event_type {
                 1..=4 => ev.event_type,
-                5 => {
-                    if self.is_boss_stage() {
-                        5
-                    } else {
-                        9
-                    }
-                }
+                5 if self.is_boss_stage() => 5,
                 _ => 9,
             };
             self.spawn_note(obj_type, cur);
@@ -935,8 +930,7 @@ impl GameplaySession {
         let mut x0 = ((ev.start_x_pct * sw) / 100) as f32;
         let y0 = sh as f32;
         let mut gravity = (((ev.target_y_pct * (20_000 * sh)) / 21 / 21) as f32) / 100_000.0;
-        let mut vx =
-            ((((ev.target_x_pct - ev.start_x_pct) * sw * 1000) / 21) as f32) / 100_000.0;
+        let mut vx = ((((ev.target_x_pct - ev.start_x_pct) * sw * 1000) / 21) as f32) / 100_000.0;
 
         if self.mode == PlayMode::DjMode {
             // Exact 0x0db4a..0x0dbd6: 5 lanes (31, 75, 119, 163, 207), 66% height
@@ -1558,7 +1552,7 @@ impl GameplaySession {
             }
 
             // Gameplay Notes (`1, 2, 3, 4`)
-            if !matches!(ot, 1 | 2 | 3 | 4) {
+            if !matches!(ot, 1..=4) {
                 continue;
             }
 
@@ -1748,9 +1742,7 @@ impl GameplaySession {
         self.render_hp_bar(r, assets);
 
         // 3. All 65 Object Slots (`0x0d4d2`, reversed on Invader when boss_state > 0)
-        let reverse = self.is_boss_stage()
-            && self.chart.song.index == 8
-            && self.boss.n_state > 0;
+        let reverse = self.is_boss_stage() && self.chart.song.index == 8 && self.boss.n_state > 0;
         if reverse {
             for idx in (0..MAX_SLOTS).rev() {
                 self.render_slot(r, assets, idx);
@@ -1840,13 +1832,8 @@ impl GameplaySession {
                     false
                 }
             } else {
-                self.boss.render_bg(
-                    r,
-                    assets,
-                    self.chart.song.index,
-                    1,
-                    self.global_frame,
-                )
+                self.boss
+                    .render_bg(r, assets, self.chart.song.index, 1, self.global_frame)
             };
             let _ = flashed;
             self.boss.render(
@@ -1977,8 +1964,7 @@ impl GameplaySession {
             0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 8, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7,
         ];
         let filled = ((self.display_hp.clamp(0, self.max_hp) * 25) / self.max_hp.max(1)) as usize;
-        for i in 0..filled.min(25) {
-            let bar_idx = HP_BAR_LUT[i];
+        for (i, &bar_idx) in HP_BAR_LUT.iter().enumerate().take(filled.min(25)) {
             let va = assets
                 .hp_bars_9
                 .get(bar_idx)
@@ -1991,7 +1977,15 @@ impl GameplaySession {
     }
 
     /// Exact `0x0b552` 4-tier approach rings drawn ON TOP of flying notes while `age <= 18`.
-    fn render_approach_rings(&self, r: &mut Renderer, cx: i32, cy: i32, age: i32, t_hit: i32, base_r: i32) {
+    fn render_approach_rings(
+        &self,
+        r: &mut Renderer,
+        cx: i32,
+        cy: i32,
+        age: i32,
+        t_hit: i32,
+        base_r: i32,
+    ) {
         let limit = t_hit - 3; // 18
         if age > limit || limit <= 0 {
             return;
@@ -2030,14 +2024,27 @@ impl GameplaySession {
     /// arrow, per-param geometry recovered from the three Thumb switch jump tables
     /// (`0x0c47a`, `0x0c4fa`, `0x0c650`). Offsets are relative to (target_x, target_y);
     /// `c2 < 0` marks single-arch params (no second S-curve segment).
-    fn render_drag_staff(&self, r: &mut Renderer, assets: &mut AssetBank, s: &ObjSlot, blend: BlendMode) {
+    fn render_drag_staff(
+        &self,
+        r: &mut Renderer,
+        assets: &mut AssetBank,
+        s: &ObjSlot,
+        blend: BlendMode,
+    ) {
         if assets.drag_staff_frames.len() < 4 {
             return;
         }
         // `0x0c3d0`: stamp 5 bar sprites (table[2]=horiz, table[3]=vert) stepping ±4px.
         // kind 0: horiz at (x, y-3) stepping y-4; 1: vert at (x-3, y) stepping x-4;
         // 2: horiz at (x, y+1) stepping y+4; 3: vert at (x, y) stepping x+4. Flip 0.
-        fn stamp_bars(r: &mut Renderer, assets: &mut AssetBank, x: i32, y: i32, kind: u32, blend: BlendMode) {
+        fn stamp_bars(
+            r: &mut Renderer,
+            assets: &mut AssetBank,
+            x: i32,
+            y: i32,
+            kind: u32,
+            blend: BlendMode,
+        ) {
             let (mut bx, mut by) = match kind {
                 0 => (x, y - 3),
                 1 => (x - 3, y),
@@ -2058,29 +2065,346 @@ impl GameplaySession {
             }
         }
         struct Geom {
-            c1: usize, x1: i32, y1: i32, f1: u32,
-            t1: u32, h1x: i32, h1y: i32,
-            t2: u32, h2x: i32, h2y: i32,
-            c2: i32, x2: i32, y2: i32, f2: u32,
-            a: usize, ax: i32, ay: i32, af: u32,
+            c1: usize,
+            x1: i32,
+            y1: i32,
+            f1: u32,
+            t1: u32,
+            h1x: i32,
+            h1y: i32,
+            t2: u32,
+            h2x: i32,
+            h2y: i32,
+            c2: i32,
+            x2: i32,
+            y2: i32,
+            f2: u32,
+            a: usize,
+            ax: i32,
+            ay: i32,
+            af: u32,
         }
         const GEOM: [Geom; 16] = [
-            Geom { c1: 1, x1: 0, y1: 0, f1: 0, t1: 0, h1x: 0, h1y: 0, t2: 3, h2x: 60, h2y: 60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: -15, af: 1 },
-            Geom { c1: 1, x1: 60, y1: -60, f1: 1, t1: 0, h1x: 60, h1y: -60, t2: 1, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
-            Geom { c1: 0, x1: 0, y1: 0, f1: 0, t1: 2, h1x: 0, h1y: 0, t2: 3, h2x: 60, h2y: -60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: 15, af: 0 },
-            Geom { c1: 0, x1: 60, y1: 60, f1: 1, t1: 2, h1x: 60, h1y: 60, t2: 1, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
-            Geom { c1: 1, x1: 0, y1: 0, f1: 0, t1: 0, h1x: 0, h1y: 0, t2: 0, h2x: 119, h2y: 0, c2: 1, x2: 119, y2: 0, f2: 1, a: 1, ax: -1, ay: -15, af: 1 },
-            Geom { c1: 0, x1: 0, y1: 0, f1: 0, t1: 2, h1x: 0, h1y: 0, t2: 2, h2x: 119, h2y: 0, c2: 0, x2: 119, y2: 0, f2: 1, a: 1, ax: -1, ay: 15, af: 0 },
-            Geom { c1: 1, x1: 60, y1: -60, f1: 1, t1: 3, h1x: 120, h1y: -120, t2: 1, h2x: 0, h2y: 0, c2: 0, x2: 60, y2: -61, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
-            Geom { c1: 0, x1: 60, y1: 60, f1: 1, t1: 3, h1x: 120, h1y: 120, t2: 1, h2x: 0, h2y: 0, c2: 1, x2: 60, y2: 61, f2: 0, a: 0, ax: -15, ay: 0, af: 0 },
-            Geom { c1: 1, x1: 0, y1: 0, f1: 1, t1: 0, h1x: 0, h1y: 0, t2: 1, h2x: -60, h2y: 60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: -15, af: 1 },
-            Geom { c1: 1, x1: -60, y1: -60, f1: 0, t1: 0, h1x: -60, h1y: -60, t2: 3, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: 15, ay: 0, af: 0 },
-            Geom { c1: 0, x1: 0, y1: 0, f1: 1, t1: 2, h1x: 0, h1y: 0, t2: 1, h2x: -60, h2y: -60, c2: -1, x2: 0, y2: 0, f2: 0, a: 1, ax: 0, ay: 15, af: 1 },
-            Geom { c1: 0, x1: -60, y1: 60, f1: 0, t1: 2, h1x: -60, h1y: 60, t2: 3, h2x: 0, h2y: 0, c2: -1, x2: 0, y2: 0, f2: 0, a: 0, ax: 15, ay: 0, af: 0 },
-            Geom { c1: 1, x1: 0, y1: 0, f1: 1, t1: 0, h1x: 0, h1y: 0, t2: 0, h2x: -119, h2y: 0, c2: 1, x2: -119, y2: 0, f2: 0, a: 1, ax: 1, ay: -15, af: 1 },
-            Geom { c1: 0, x1: 0, y1: 0, f1: 1, t1: 2, h1x: 0, h1y: 0, t2: 2, h2x: -119, h2y: 0, c2: 0, x2: -119, y2: 0, f2: 0, a: 1, ax: 1, ay: 15, af: 1 },
-            Geom { c1: 1, x1: -60, y1: -60, f1: 0, t1: 3, h1x: 0, h1y: 0, t2: 1, h2x: -120, h2y: -120, c2: 0, x2: -60, y2: -61, f2: 1, a: 0, ax: 15, ay: 0, af: 0 },
-            Geom { c1: 0, x1: -60, y1: 60, f1: 0, t1: 3, h1x: 0, h1y: 0, t2: 1, h2x: -120, h2y: 120, c2: 1, x2: -60, y2: 61, f2: 1, a: 0, ax: 15, ay: 0, af: 0 },
+            Geom {
+                c1: 1,
+                x1: 0,
+                y1: 0,
+                f1: 0,
+                t1: 0,
+                h1x: 0,
+                h1y: 0,
+                t2: 3,
+                h2x: 60,
+                h2y: 60,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 1,
+                ax: 0,
+                ay: -15,
+                af: 1,
+            },
+            Geom {
+                c1: 1,
+                x1: 60,
+                y1: -60,
+                f1: 1,
+                t1: 0,
+                h1x: 60,
+                h1y: -60,
+                t2: 1,
+                h2x: 0,
+                h2y: 0,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 0,
+                ax: -15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 0,
+                x1: 0,
+                y1: 0,
+                f1: 0,
+                t1: 2,
+                h1x: 0,
+                h1y: 0,
+                t2: 3,
+                h2x: 60,
+                h2y: -60,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 1,
+                ax: 0,
+                ay: 15,
+                af: 0,
+            },
+            Geom {
+                c1: 0,
+                x1: 60,
+                y1: 60,
+                f1: 1,
+                t1: 2,
+                h1x: 60,
+                h1y: 60,
+                t2: 1,
+                h2x: 0,
+                h2y: 0,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 0,
+                ax: -15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 1,
+                x1: 0,
+                y1: 0,
+                f1: 0,
+                t1: 0,
+                h1x: 0,
+                h1y: 0,
+                t2: 0,
+                h2x: 119,
+                h2y: 0,
+                c2: 1,
+                x2: 119,
+                y2: 0,
+                f2: 1,
+                a: 1,
+                ax: -1,
+                ay: -15,
+                af: 1,
+            },
+            Geom {
+                c1: 0,
+                x1: 0,
+                y1: 0,
+                f1: 0,
+                t1: 2,
+                h1x: 0,
+                h1y: 0,
+                t2: 2,
+                h2x: 119,
+                h2y: 0,
+                c2: 0,
+                x2: 119,
+                y2: 0,
+                f2: 1,
+                a: 1,
+                ax: -1,
+                ay: 15,
+                af: 0,
+            },
+            Geom {
+                c1: 1,
+                x1: 60,
+                y1: -60,
+                f1: 1,
+                t1: 3,
+                h1x: 120,
+                h1y: -120,
+                t2: 1,
+                h2x: 0,
+                h2y: 0,
+                c2: 0,
+                x2: 60,
+                y2: -61,
+                f2: 0,
+                a: 0,
+                ax: -15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 0,
+                x1: 60,
+                y1: 60,
+                f1: 1,
+                t1: 3,
+                h1x: 120,
+                h1y: 120,
+                t2: 1,
+                h2x: 0,
+                h2y: 0,
+                c2: 1,
+                x2: 60,
+                y2: 61,
+                f2: 0,
+                a: 0,
+                ax: -15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 1,
+                x1: 0,
+                y1: 0,
+                f1: 1,
+                t1: 0,
+                h1x: 0,
+                h1y: 0,
+                t2: 1,
+                h2x: -60,
+                h2y: 60,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 1,
+                ax: 0,
+                ay: -15,
+                af: 1,
+            },
+            Geom {
+                c1: 1,
+                x1: -60,
+                y1: -60,
+                f1: 0,
+                t1: 0,
+                h1x: -60,
+                h1y: -60,
+                t2: 3,
+                h2x: 0,
+                h2y: 0,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 0,
+                ax: 15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 0,
+                x1: 0,
+                y1: 0,
+                f1: 1,
+                t1: 2,
+                h1x: 0,
+                h1y: 0,
+                t2: 1,
+                h2x: -60,
+                h2y: -60,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 1,
+                ax: 0,
+                ay: 15,
+                af: 1,
+            },
+            Geom {
+                c1: 0,
+                x1: -60,
+                y1: 60,
+                f1: 0,
+                t1: 2,
+                h1x: -60,
+                h1y: 60,
+                t2: 3,
+                h2x: 0,
+                h2y: 0,
+                c2: -1,
+                x2: 0,
+                y2: 0,
+                f2: 0,
+                a: 0,
+                ax: 15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 1,
+                x1: 0,
+                y1: 0,
+                f1: 1,
+                t1: 0,
+                h1x: 0,
+                h1y: 0,
+                t2: 0,
+                h2x: -119,
+                h2y: 0,
+                c2: 1,
+                x2: -119,
+                y2: 0,
+                f2: 0,
+                a: 1,
+                ax: 1,
+                ay: -15,
+                af: 1,
+            },
+            Geom {
+                c1: 0,
+                x1: 0,
+                y1: 0,
+                f1: 1,
+                t1: 2,
+                h1x: 0,
+                h1y: 0,
+                t2: 2,
+                h2x: -119,
+                h2y: 0,
+                c2: 0,
+                x2: -119,
+                y2: 0,
+                f2: 0,
+                a: 1,
+                ax: 1,
+                ay: 15,
+                af: 1,
+            },
+            Geom {
+                c1: 1,
+                x1: -60,
+                y1: -60,
+                f1: 0,
+                t1: 3,
+                h1x: 0,
+                h1y: 0,
+                t2: 1,
+                h2x: -120,
+                h2y: -120,
+                c2: 0,
+                x2: -60,
+                y2: -61,
+                f2: 1,
+                a: 0,
+                ax: 15,
+                ay: 0,
+                af: 0,
+            },
+            Geom {
+                c1: 0,
+                x1: -60,
+                y1: 60,
+                f1: 0,
+                t1: 3,
+                h1x: 0,
+                h1y: 0,
+                t2: 1,
+                h2x: -120,
+                h2y: 120,
+                c2: 1,
+                x2: -60,
+                y2: 61,
+                f2: 1,
+                a: 0,
+                ax: 15,
+                ay: 0,
+                af: 0,
+            },
         ];
         let g = &GEOM[s.param.clamp(0, 15) as usize];
         let tx = s.target_x as i32;
@@ -2115,7 +2439,7 @@ impl GameplaySession {
         let is_dj = self.mode == PlayMode::DjMode;
 
         // 1. Target Sparkle — ONLY on Easy (`difficulty == 0`), non-DJ, `obj_type <= 4`, `age <= t_hit` (`0x0c834`)
-        if matches!(ot, 1 | 2 | 3 | 4)
+        if matches!(ot, 1..=4)
             && self.chart.difficulty == mw_pxo::songs::Difficulty::Easy
             && !is_dj
             && s.age <= s.t_hit
@@ -2251,7 +2575,8 @@ impl GameplaySession {
                     if w > 4 {
                         w = 8 - w;
                     }
-                    let fidx = (stage * 5 + w).min(assets.scratch_inflate_frames.len().saturating_sub(1));
+                    let fidx =
+                        (stage * 5 + w).min(assets.scratch_inflate_frames.len().saturating_sub(1));
                     if let Some(&va) = assets.scratch_inflate_frames.get(fidx) {
                         if let Some(spr) = assets.sprite(va) {
                             r.draw_sprite(spr, cx, cy);
@@ -2433,7 +2758,8 @@ impl GameplaySession {
             0x0f => {
                 // Good Burst (`BURST_GOOD_5`) + DJ vertical beam
                 self.render_dj_hit_beam(r, assets, s, 0);
-                let f = ((s.age / 2) as usize).min(assets.burst_good_frames.len().saturating_sub(1));
+                let f =
+                    ((s.age / 2) as usize).min(assets.burst_good_frames.len().saturating_sub(1));
                 if let Some(&va) = assets.burst_good_frames.get(f) {
                     if let Some(spr) = assets.sprite(va) {
                         r.draw_sprite(spr, s.x as i32, s.start_y as i32);
@@ -2467,8 +2793,8 @@ impl GameplaySession {
             0x14 => {
                 // Perfect / Fever Burst (`BURST_PERFECT_6`) + DJ vertical beam
                 self.render_dj_hit_beam(r, assets, s, 2);
-                let f = ((s.age / 2) as usize)
-                    .min(assets.burst_perfect_frames.len().saturating_sub(1));
+                let f =
+                    ((s.age / 2) as usize).min(assets.burst_perfect_frames.len().saturating_sub(1));
                 if let Some(&va) = assets.burst_perfect_frames.get(f) {
                     if let Some(spr) = assets.sprite(va) {
                         r.draw_sprite(spr, s.x as i32, s.start_y as i32);
@@ -2485,7 +2811,7 @@ impl GameplaySession {
                     }
                 }
             }
-            0x16 | 0x17 | 0x18 => {
+            0x16..=0x18 => {
                 // Floating Score Popup (`+points`)
                 let py = (s.start_y as i32) - s.age * 2;
                 let px = s.x as i32;
@@ -2543,7 +2869,8 @@ impl GameplaySession {
             }
             0x1c => {
                 // Fever Banner (`FEVER_BANNER_7`)
-                let f = ((s.age / 2) as usize).min(assets.fever_banner_frames.len().saturating_sub(1));
+                let f =
+                    ((s.age / 2) as usize).min(assets.fever_banner_frames.len().saturating_sub(1));
                 if let Some(&va) = assets.fever_banner_frames.get(f) {
                     if let Some(spr) = assets.sprite(va) {
                         r.draw_sprite(spr, HALF_W, HALF_H - 20);
@@ -2565,14 +2892,20 @@ impl GameplaySession {
     }
 
     /// Exact DJ Mode shrinking vertical hit beam (`0x0cd00`, `0x0cd88`, `0x0ce3a`).
-    fn render_dj_hit_beam(&self, r: &mut Renderer, assets: &mut AssetBank, s: &ObjSlot, beam_idx: usize) {
+    fn render_dj_hit_beam(
+        &self,
+        r: &mut Renderer,
+        assets: &mut AssetBank,
+        s: &ObjSlot,
+        beam_idx: usize,
+    ) {
         if self.mode != PlayMode::DjMode {
             return;
         }
         if let Some(&va) = assets.dj_lane_beams.get(beam_idx) {
             if let Some(spr) = assets.sprite(va) {
-                let half_w = ((spr.width as i32) * (s.duration - s.age).max(0))
-                    / (2 * s.duration.max(1));
+                let half_w =
+                    ((spr.width as i32) * (s.duration - s.age).max(0)) / (2 * s.duration.max(1));
                 let cx = s.x as i32;
                 if half_w > 0 {
                     r.set_clip(cx - half_w, 0, cx + half_w, SCREEN_HEIGHT as i32);

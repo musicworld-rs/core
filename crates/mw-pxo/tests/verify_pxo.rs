@@ -45,7 +45,10 @@ fn load_and_extract_assets_from_local_pxo() {
         let ptr = pxo.read_u32(0x0100_E8CC + i * 4).unwrap();
         let spr = Sprite::decode(&pxo, ptr).unwrap();
         assert!(spr.width > 0 && spr.height > 0);
-        assert_eq!(spr.pixels.len(), (spr.width as usize) * (spr.height as usize));
+        assert_eq!(
+            spr.pixels.len(),
+            (spr.width as usize) * (spr.height as usize)
+        );
         assert!(!spr.palette_rgb.is_empty());
     }
 }
@@ -60,11 +63,17 @@ fn verify_compressed_pxo_decompresses_byte_for_byte() {
     let expected = fs::read(DEV_PXO).expect("read uncompressed.pxo");
 
     assert!(is_compressed_pxo(&comp), "should detect compressed PXO4");
-    assert!(!is_compressed_pxo(&expected), "uncompressed should not be flagged as compressed");
+    assert!(
+        !is_compressed_pxo(&expected),
+        "uncompressed should not be flagged as compressed"
+    );
 
     let decompressed = decompress_pxo(&comp).expect("decompress MusicWorld.pxo");
     assert_eq!(decompressed.len(), expected.len());
-    assert_eq!(decompressed, expected, "decompressed MusicWorld.pxo must match uncompressed.pxo byte-for-byte");
+    assert_eq!(
+        decompressed, expected,
+        "decompressed MusicWorld.pxo must match uncompressed.pxo byte-for-byte"
+    );
 
     // Verify PxoFile::open transparently handles raw compressed MusicWorld.pxo
     let pxo_comp = PxoFile::open(DEV_COMPRESSED_PXO).expect("open compressed MusicWorld.pxo");

@@ -1,8 +1,19 @@
 # Music World (`musicworld-rs`)
 
+[![CI](https://github.com/bladestech/musicworld-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/bladestech/musicworld-rs/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
 Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, ~2009 LG Cookie / Cookie Fresh GS290).
 
-> **Bring Your Own Files:** This repository contains **zero copyrighted assets**. To play, supply your own raw compressed `MusicWorld.pxo` (directly off an LG GS290) or `uncompressed.pxo`, and optionally a General MIDI SoundFont (e.g. `LG GS290 Soundfont.sf2`) for authentic MIDI synthesis.
+> **Bring Your Own Files:** This repository contains **zero copyrighted assets**. To play, supply your own raw compressed `MusicWorld.pxo` (directly off an LG GS290) or `uncompressed.pxo`, and optionally hardware-recorded `.flac` tracks or a General MIDI SoundFont (e.g. `LG GS290 Soundfont.sf2`) for music.
+
+## Documentation
+
+- [Getting Started](docs/GETTING_STARTED.md) — installation, CLI options, controls, and WASM setup
+- [Architecture](docs/ARCHITECTURE.md) — crate structure, `PXO4` format, renderer, 65-slot engine, bosses, and save format
+- [Contributing](CONTRIBUTING.md) — how to submit PRs, clean-room rules, and areas where help is welcome
+- [AI Agent Guide](AGENTS.md) — invariants and verification commands for AI coding tools
+- [Security Policy](SECURITY.md) — reporting vulnerabilities in binary parsers or the WASM frontend
 
 ## Architecture
 
@@ -63,3 +74,7 @@ ES modules + wasm require an HTTP server (not `file://`). Controls match the des
 - **Game Preservation, Reverse Engineering & Hardware Recordings:** **Buu342** ([Music World RE write-up](https://buu342.me/blog/projects/00-MusicWorldRE.html)) for preserving the game files, documenting the PXO4/sprite formats, and recording the lossless LG Cookie Fresh soundtrack for the community.
 - **LGUI:** Reference PXO decompression tool ([code.google.com/archive/p/lgui](https://code.google.com/archive/p/lgui/)).
 - **Open-Source Dependencies:** Built with Rust and the [`winit`](https://crates.io/crates/winit), [`softbuffer`](https://crates.io/crates/softbuffer), [`cpal`](https://crates.io/crates/cpal), [`claxon`](https://crates.io/crates/claxon), [`rustysynth`](https://crates.io/crates/rustysynth), [`hound`](https://crates.io/crates/hound), [`wasm-bindgen`](https://crates.io/crates/wasm-bindgen), and [`web-sys`](https://crates.io/crates/web-sys) crates.
+
+## License
+
+Licensed under the [Apache License, Version 2.0](LICENSE). Contributions are welcome via Pull Requests — see [CONTRIBUTING.md](CONTRIBUTING.md).

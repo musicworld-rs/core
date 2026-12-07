@@ -60,9 +60,7 @@ fn candidate_recorded_names(track: MidiTrack) -> &'static [&'static str] {
         MidiTrack::Level03KissOfFlowercula => &["04 - Kiss of Flowercula.flac"],
         MidiTrack::Level04JungleDrum => &["05 - Jungle Drum.flac"],
         MidiTrack::Level05WorshipTheWild => &["06 - Worship the Wild.flac"],
-        MidiTrack::Level06KonggasDance => {
-            &["07 - Kongga_s Dance.flac", "07 - Kongga's Dance.flac"]
-        }
+        MidiTrack::Level06KonggasDance => &["07 - Kongga_s Dance.flac", "07 - Kongga's Dance.flac"],
         MidiTrack::Level07FutureCity => &["08 - Future City.flac"],
         MidiTrack::Level08ElectricalParade => &["09 - Electrical Parade.flac"],
         MidiTrack::Level09SpaceInvader => &["10 - Space Invader.flac"],
@@ -460,13 +458,19 @@ fn decode_wav_to_stereo_f32(bytes: &[u8], dst_rate: u32) -> Option<Vec<f32>> {
             let v = mono_or_stereo[idx0];
             (v, v)
         } else {
-            (mono_or_stereo[idx0 * src_ch], mono_or_stereo[idx0 * src_ch + 1])
+            (
+                mono_or_stereo[idx0 * src_ch],
+                mono_or_stereo[idx0 * src_ch + 1],
+            )
         };
         let (l1, r1) = if src_ch == 1 {
             let v = mono_or_stereo[idx1];
             (v, v)
         } else {
-            (mono_or_stereo[idx1 * src_ch], mono_or_stereo[idx1 * src_ch + 1])
+            (
+                mono_or_stereo[idx1 * src_ch],
+                mono_or_stereo[idx1 * src_ch + 1],
+            )
         };
         out.push(l0 + (l1 - l0) * frac);
         out.push(r0 + (r1 - r0) * frac);
@@ -541,7 +545,10 @@ mod tests {
         assert_eq!(found.len(), 15, "all 12 FLACs + 3 MIDI-SFX WAVs should map");
         let title_path = found.get(&MidiTrack::TitleScreen).expect("title flac");
         let pcm = decode_flac_to_stereo_f32(title_path, 44100).expect("decode title flac");
-        assert!(pcm.len() > 44100 * 2 * 5, "decoded title FLAC should be >5s stereo");
+        assert!(
+            pcm.len() > 44100 * 2 * 5,
+            "decoded title FLAC should be >5s stereo"
+        );
         let peak = pcm.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
         assert!(peak > 0.05 && peak <= 1.05, "normalized FLAC peak={peak}");
     }

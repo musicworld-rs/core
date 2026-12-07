@@ -202,8 +202,8 @@ fn stereo_buffer(ctx: &AudioContext, interleaved: &[f32], rate: u32) -> Option<A
         left.push(interleaved[f * 2]);
         right.push(interleaved[f * 2 + 1]);
     }
-    buf.copy_to_channel(&mut left, 0).ok()?;
-    buf.copy_to_channel(&mut right, 1).ok()?;
+    buf.copy_to_channel(&left, 0).ok()?;
+    buf.copy_to_channel(&right, 1).ok()?;
     Some(buf)
 }
 
@@ -216,12 +216,21 @@ fn decode_wav_to_stereo_f32(bytes: &[u8], dst_rate: u32) -> Option<Vec<f32>> {
         hound::SampleFormat::Int => {
             let max = ((1i64 << (spec.bits_per_sample - 1)) as f32).max(1.0);
             if spec.bits_per_sample == 8 {
-                reader.into_samples::<i8>().filter_map(|s| s.ok().map(|v| (v as f32) / 128.0)).collect()
+                reader
+                    .into_samples::<i8>()
+                    .filter_map(|s| s.ok().map(|v| (v as f32) / 128.0))
+                    .collect()
             } else {
-                reader.into_samples::<i32>().filter_map(|s| s.ok().map(|v| (v as f32) / max)).collect()
+                reader
+                    .into_samples::<i32>()
+                    .filter_map(|s| s.ok().map(|v| (v as f32) / max))
+                    .collect()
             }
         }
-        hound::SampleFormat::Float => reader.into_samples::<f32>().filter_map(|s| s.ok()).collect(),
+        hound::SampleFormat::Float => reader
+            .into_samples::<f32>()
+            .filter_map(|s| s.ok())
+            .collect(),
     };
     let src_frames = mono_or_stereo.len() / src_ch.max(1);
     if src_frames == 0 {
@@ -239,13 +248,19 @@ fn decode_wav_to_stereo_f32(bytes: &[u8], dst_rate: u32) -> Option<Vec<f32>> {
             let v = mono_or_stereo[idx0];
             (v, v)
         } else {
-            (mono_or_stereo[idx0 * src_ch], mono_or_stereo[idx0 * src_ch + 1])
+            (
+                mono_or_stereo[idx0 * src_ch],
+                mono_or_stereo[idx0 * src_ch + 1],
+            )
         };
         let (l1, r1) = if src_ch == 1 {
             let v = mono_or_stereo[idx1];
             (v, v)
         } else {
-            (mono_or_stereo[idx1 * src_ch], mono_or_stereo[idx1 * src_ch + 1])
+            (
+                mono_or_stereo[idx1 * src_ch],
+                mono_or_stereo[idx1 * src_ch + 1],
+            )
         };
         out.push(l0 + (l1 - l0) * frac);
         out.push(r0 + (r1 - r0) * frac);

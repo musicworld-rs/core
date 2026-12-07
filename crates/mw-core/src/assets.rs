@@ -107,7 +107,7 @@ pub mod addr {
     pub const LABEL_NOTE_SYNC_SEL: u32 = 0x0167_EF26;
     pub const LABEL_SOUND_SYNC_SEL: u32 = 0x0167_F996;
     pub const SETTINGS_BARS_TABLE: u32 = 0x0167_BB74; // 7 ptrs
-    // Settings row glossy rounded-rect corner sprites (from `0x14616` selected / `0x13df8` unselected).
+                                                      // Settings row glossy rounded-rect corner sprites (from `0x14616` selected / `0x13df8` unselected).
     pub const SET_ROW_SEL_CORNER_TOP: u32 = 0x0167_9A48; // 14x14 white border + (156,48,255) body
     pub const SET_ROW_SEL_CORNER_BOT: u32 = 0x0167_9A8D; // 14x14
     pub const SET_ROW_UNSEL_CORNER_TOP: u32 = 0x0167_99C0; // 10x10 (90,40,189) body
@@ -170,12 +170,8 @@ pub mod addr {
         0x0170_0CB6, // Final: Dark Moon
     ];
     /// Exact `RO_0x107084` World Map Tuney island offsets `(dx, dy)`.
-    pub const WORLD_MAP_TUNEY_OFFSETS: [(i32, i32); 4] = [
-        (-30, -150),
-        (-120, -253),
-        (-33, -325),
-        (-95, -349),
-    ];
+    pub const WORLD_MAP_TUNEY_OFFSETS: [(i32, i32); 4] =
+        [(-30, -150), (-120, -253), (-33, -325), (-95, -349)];
 
     // Cutscenes & Comics
     pub const CUTSCENE_SKY: u32 = 0x013C_6588;

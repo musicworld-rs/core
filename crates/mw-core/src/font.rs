@@ -70,7 +70,7 @@ impl FontFamily {
         let mut faces: Vec<FontFace> = Vec::with_capacity(3);
         for &(vaddr, w, h, advance) in TABLES.iter() {
             let bits = w * h * GLYPH_COUNT;
-            let nbytes = (bits + 7) / 8;
+            let nbytes = bits.div_ceil(8);
             let data = pxo.slice(vaddr, nbytes).ok()?;
             let mut masks = vec![0u8; bits];
             for (i, m) in masks.iter_mut().enumerate() {
@@ -85,11 +85,7 @@ impl FontFamily {
             });
         }
         Some(Self {
-            faces: [
-                faces[0].clone(),
-                faces[1].clone(),
-                faces[2].clone(),
-            ],
+            faces: [faces[0].clone(), faces[1].clone(), faces[2].clone()],
         })
     }
 
