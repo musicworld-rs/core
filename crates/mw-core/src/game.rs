@@ -23,11 +23,11 @@ use std::path::PathBuf;
 const HALF_W: i32 = (SCREEN_WIDTH / 2) as i32; // 120
 const HALF_H: i32 = (SCREEN_HEIGHT / 2) as i32; // 200
 
-/// Menu / state animation tick: the original drives its frame counter from a 10 ms
-/// repeating timer (100 Hz), measured directly in the ARM oracle. The gameplay
-/// session keeps its own 50 ms logic cadence via `GameplaySession::update` —
-/// play-testing confirms note flight feels correct at 20 Hz while menus need 100 Hz.
-const MENU_TICK_MS: f64 = 10.0;
+/// Native game & menu logic tick (`50 ms` = `20 Hz`).
+/// On the original LG GS290 phone, the OS timer requests `10 ms` as an "as fast as
+/// possible" wake-up, while the ARM9 software renderer + LCD naturally pace every
+/// state (gameplay, menus, comics, cutscenes, instructions) at `~20 Hz` (`50 ms/tick`).
+const MENU_TICK_MS: f64 = 50.0;
 
 /// Exact 6 non-boss songs playable in DJ Mode (`0x1b1fe..0x1b21c`).
 const DJ_SONGS: [usize; 6] = [0, 1, 3, 4, 6, 7];
@@ -404,9 +404,6 @@ impl MusicWorldGame {
                         track: MidiTrack::IntroAttack,
                         looping: false,
                     });
-                }
-                if phase >= 130 {
-                    self.enter_state(GameState::WorldMap);
                 }
             }
             GameState::BossIntro => {
@@ -1781,9 +1778,10 @@ impl MusicWorldGame {
                 self.draw_vaddr(r, panels[idx], px, py);
             }
         }
-        // Exact `0x18ae6`: SKIP button spawns at `phase >= 112` (`0x70`)
+        // Exact `0x18ae6`: START pill spawns at `phase >= 112` (`0x70`) and waits for tap
         if phase >= 112 {
-            self.draw_vaddr(r, addr::SKIP_LABEL, HALF_W, 383);
+            self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 382);
+            self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 382);
         }
     }
 
