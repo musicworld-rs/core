@@ -114,9 +114,11 @@ pub mod addr {
     pub const SET_ROW_UNSEL_CORNER_BOT: u32 = 0x0167_99DE; // 10x10 body + dark bevel
 
     // UI Button Text Labels (`UI_TEXT_16 @ 0x0164_6B00`)
+    pub const UI_TEXT_NEXT: u32 = 0x0164_02AC;
     pub const UI_TEXT_YES: u32 = 0x0164_0899;
     pub const UI_TEXT_NO: u32 = 0x0164_0C19;
     pub const UI_TEXT_RETRY: u32 = 0x0164_0F3F;
+    pub const UI_TEXT_EXIT: u32 = 0x0164_2B98;
     // Game Over narrow glossy pill (110x38, anchor 55,19) used for YES / NO.
     pub const GAMEOVER_PILL: u32 = 0x0168_CD93;
 
@@ -178,9 +180,17 @@ pub mod addr {
     // Cutscenes & Comics
     pub const CUTSCENE_SKY: u32 = 0x013C_6588;
     pub const CUTSCENE_STAGE: u32 = 0x013D_3D51;
+    pub const CUTSCENE_SPARKLES: u32 = 0x013D_51C5;
+    pub const CUTSCENE_FLOOR_HALF: u32 = 0x013D_52EA;
     pub const CUTSCENE_ORCH_1: u32 = 0x013D_B637;
+    pub const CUTSCENE_ORCH_TOP_1: u32 = 0x013D_CC23;
     pub const CUTSCENE_ORCH_2: u32 = 0x013D_D1EF;
+    pub const CUTSCENE_CONDUCTOR_ALT: u32 = 0x013D_E065;
     pub const CUTSCENE_CONDUCTOR: u32 = 0x013E_06E8;
+    pub const CUTSCENE_BAND_CELLO: u32 = 0x0140_DDA4;
+    pub const CUTSCENE_BAND_HORN: u32 = 0x0140_C3B4;
+    pub const CUTSCENE_BAND_VIOLIN: u32 = 0x0140_8AA0;
+    pub const CUTSCENE_BAND_FLUTE: u32 = 0x0140_A4E8;
     pub const SKIP_LABEL: u32 = 0x0164_2DFE;
     pub const INTRO_COMIC_TABLE: u32 = 0x0140_8A7C; // 9 panels
     pub const BOSS_COMIC_MASTER_TABLE: u32 = 0x013A_844C; // 17 panels (5 + 4 + 4 + 4)
@@ -217,6 +227,7 @@ pub mod addr {
     pub const COMBO_LOGO_SMALL: u32 = 0x0147_1E6C;
     pub const COMBO_LOGO_BIG: u32 = 0x0147_1F03;
     pub const COMBO_DIGIT_TABLE: u32 = 0x014A_97CC; // 11 ptrs: 0..9, %
+    pub const SMALL_DIGITS_TABLE: u32 = 0x014A_9D30; // 13 ptrs: 0..9, '/', '-', '+'
     pub const DJ_LANE_BEAM_TABLE: u32 = 0x0143_ECF0; // 5 vertical lane hit beam frames (42x148)
     pub const STAGE_FX_TABLE: u32 = 0x0147_B03C; // 9 ptrs: [0..1] popup glow, [2..5] combo bars, [6..8] fever fans
     pub const DJ_BEAM_TABLE: u32 = 0x0147_B044; // 4 combo spotlight bars (STAGE_FX[2..5])
@@ -311,6 +322,7 @@ pub struct AssetBank {
     pub score_font_30: Vec<u32>,
     pub score_digits: [u32; 10],
     pub combo_digits: [u32; 11],
+    pub small_digits_13: Vec<u32>,
     pub rank_big: Vec<u32>,
     pub rank_mini: Vec<u32>,
     pub result_labels: Vec<u32>,
@@ -405,6 +417,7 @@ impl AssetBank {
             score_font_30: read_tbl(addr::SCORE_FONT_TABLE, 30),
             score_digits,
             combo_digits,
+            small_digits_13: read_tbl(addr::SMALL_DIGITS_TABLE, 13),
             rank_big: read_tbl(addr::RANK_BIG_TABLE, 7),
             rank_mini: read_tbl(addr::RANK_MINI_TABLE, 7),
             result_labels: read_tbl(addr::RESULT_LABELS_TABLE, 7),

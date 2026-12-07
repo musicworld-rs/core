@@ -495,15 +495,20 @@ impl Renderer {
                 }
             }
         } else {
-            // Exact 2x scale blitters (0x056a2 BlitScale2x / 0x04744 BlitFlipXScale2x)
+            // Exact 2x scale blitters (0x056a2 BlitScale2x / 0x04744 BlitFlipXScale2x).
+            // BlitScale2x subtracts anchor once before culling and 2*anchor again (total 3*anchor).
             let w2 = sw * 2;
             let h2 = sh * 2;
             let dst_x0 = if flip_x {
                 x - (w2 - 2 * (spr.anchor_x as i32)) + 1
             } else {
-                x - 2 * (spr.anchor_x as i32)
+                x - 3 * (spr.anchor_x as i32)
             };
-            let dst_y0 = y - 2 * (spr.anchor_y as i32);
+            let dst_y0 = if flip_x {
+                y - 2 * (spr.anchor_y as i32)
+            } else {
+                y - 3 * (spr.anchor_y as i32)
+            };
 
             let cx0 = dst_x0.max(self.clip.x0);
             let cy0 = dst_y0.max(self.clip.y0);

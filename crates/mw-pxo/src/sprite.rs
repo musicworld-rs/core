@@ -90,13 +90,15 @@ impl Sprite {
                 let h = u16::from_le_bytes([data[3], data[4]]);
                 let raw_ax = u16::from_le_bytes([data[5], data[6]]);
                 let raw_ay = u16::from_le_bytes([data[7], data[8]]);
+                // Exact original ARM binary (`0x4688..0x46a4`, literal `[0x4a84] = -65535`):
+                // `if raw > 0x8000 { raw - 65535 } else { raw }`!
                 let ax = if raw_ax > 0x8000 {
-                    raw_ax as i16
+                    ((raw_ax as i32) - 65535) as i16
                 } else {
                     raw_ax as i16
                 };
                 let ay = if raw_ay > 0x8000 {
-                    raw_ay as i16
+                    ((raw_ay as i32) - 65535) as i16
                 } else {
                     raw_ay as i16
                 };

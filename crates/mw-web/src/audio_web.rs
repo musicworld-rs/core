@@ -130,7 +130,8 @@ impl WebAudio {
 
     fn stop_sources(&mut self) {
         for (src, _) in self.active.drain(..) {
-            let _ = src.stop_with_when(0.0);
+            let sched: &web_sys::AudioScheduledSourceNode = src.as_ref();
+            let _ = sched.stop();
         }
     }
 

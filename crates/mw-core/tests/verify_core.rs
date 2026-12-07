@@ -647,10 +647,12 @@ fn verify_all_menus_parity_dump() {
     save_ppm("m09_settings_r1", &renderer.fb);
 
     game.on_touch(TouchAction::Up, 120, 180);
+    game.step_logic_tick();
     game.render(&mut renderer);
     save_ppm("m09b_settings_r2", &renderer.fb);
 
-    game.on_touch(TouchAction::Up, 120, 260);
+    game.on_touch(TouchAction::Up, 120, 270);
+    game.step_logic_tick();
     game.render(&mut renderer);
     save_ppm("m09c_settings_r3", &renderer.fb);
 
@@ -658,6 +660,7 @@ fn verify_all_menus_parity_dump() {
     game.enter_state(GameState::Instructions);
     for _ in 0..10 { game.step_logic_tick(); }
     for p in 0..6 {
+        game.step_logic_tick();
         game.render(&mut renderer);
         save_ppm(&format!("m10_inst_p{}", p + 1), &renderer.fb);
         if p < 5 {
@@ -697,10 +700,10 @@ fn verify_all_menus_parity_dump() {
 
     // 14. Intro Cutscene (Orchestra, Comic 1, Comic 2)
     game.enter_state(GameState::IntroCutscene);
-    game.state_frame = 12;
+    game.state_frame = 60;
     game.render(&mut renderer);
     save_ppm("m14_intro_orch", &renderer.fb);
-    game.state_frame = 240; // phase 80 -> Comic 1 (4 panels)
+    game.state_frame = 240; // phase 80 -> Comic 1 (3 panels)
     game.render(&mut renderer);
     save_ppm("m14b_intro_comic1", &renderer.fb);
     game.state_frame = 330; // phase 110 -> Comic 2 (all panels)
@@ -712,6 +715,7 @@ fn verify_all_menus_parity_dump() {
     if let Some(sess) = game.session_mut() {
         sess.cnt_perfect = 40;
         sess.cnt_great_good = 5;
+        sess.total_hit_combo_pts = 45;
         sess.total_notes_hit = 45;
         sess.max_combo = 30;
         sess.score = 12345;
