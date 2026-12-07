@@ -291,9 +291,16 @@ impl BossController {
         out
     }
 
-    /// Exact Flowercula swipe input (`0x1b2d2..0x1b348`, called on TouchMove while touch held).
+    /// Flowercula swipe input (`0x1b2d2..0x1b348`, called on TouchMove while touch held).
+    ///
+    /// On the original 2009 LG GS290 resistive touchscreen, `TouchMove` polled at ~30–60 Hz so
+    /// reaching `attack_target = 80` required ~5 vigorous slaps across Flowercula's face.
+    /// Modern 125–1000 Hz mice/touchscreens fire far more move events per swipe, so we normalize
+    /// progress by horizontal travel (`sub_var1` accumulates pixels; every `110 px` of swiping
+    /// counts as one full slap = `+16` progress -> 5 slaps to reach `80`).
     pub fn handle_flowercula_swipe(
         &mut self,
+        prev_x: i32,
         touch_x: i32,
         song_idx: usize,
         difficulty: usize,
@@ -302,31 +309,24 @@ impl BossController {
         if song_idx != 2 || self.n_state != 4 {
             return out;
         }
+        let dx = (touch_x - prev_x).abs();
+        if dx == 0 {
+            return out;
+        }
+        // Only register movement once the pointer is in or crossing Flowercula's face area
         let w = SCREEN_WIDTH as i32;
-        // Exact 0x1b2f0..0x1b348: swiping across x > W/4 (or alternating < W/4 and > 3W/4)
-        let left_zone = touch_x < w / 4;
-        let right_zone = touch_x > (3 * w) / 4;
-        if touch_x > w / 4 {
-            let triggered = if right_zone && self.sub_var1 == 0 {
-                self.sub_var1 = 1;
-                true
-            } else {
-                !right_zone
-            };
-            if triggered {
-                self.attack_progress += 1;
-                if self.sub_var2 == 0 {
-                    self.sub_var2 = 4;
-                    self.sub_var0 = 1 - self.sub_var0;
-                }
-            }
-        } else if left_zone && self.sub_var1 == 1 {
-            self.sub_var1 = 0;
-            self.attack_progress += 1;
-            if self.sub_var2 == 0 {
-                self.sub_var2 = 4;
-                self.sub_var0 = 1 - self.sub_var0;
-            }
+        if touch_x <= w / 6 && prev_x <= w / 6 {
+            return out;
+        }
+        const PX_PER_SLAP: i32 = 110;
+        const PROGRESS_PER_SLAP: i32 = 16; // 5 slaps * 16 = 80 (`attack_target`)
+        self.sub_var1 += dx;
+        if self.sub_var1 >= PX_PER_SLAP {
+            self.sub_var1 %= PX_PER_SLAP;
+            self.attack_progress += PROGRESS_PER_SLAP;
+            // Trigger alternating diagonal slap flash (`sub_var2 = 4`, flip `sub_var0`)
+            self.sub_var2 = 4;
+            self.sub_var0 = 1 - self.sub_var0;
         }
         if self.attack_progress >= self.attack_target {
             self.set_state(1, song_idx, difficulty, &mut out);

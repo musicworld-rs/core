@@ -1642,6 +1642,7 @@ impl GameplaySession {
         // Flowercula Boss Swipe (`song==2 && boss.n_state==4`)
         if self.is_boss_stage() && self.chart.song.index == 2 && self.boss.n_state == 4 {
             let ba = self.boss.handle_flowercula_swipe(
+                prev_x,
                 x,
                 self.chart.song.index,
                 self.chart.difficulty as usize,

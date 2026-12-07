@@ -426,6 +426,36 @@ fn verify_all_four_bosses_state_machines_and_rendering() {
             );
         }
     }
+
+    // Verify Flowercula State 4 requires multiple slaps (~5), never 1 high-poll-rate swipe
+    let mut fc = BossController::new(2);
+    let mut actions = mw_core::boss::BossActions::default();
+    fc.set_state(4, 2, 0, &mut actions);
+    assert_eq!(fc.n_state, 4);
+    // Simulate 1 high-poll-rate swipe across the screen (1px steps from x=40 to x=180 = 140px)
+    for x in 41..=180 {
+        fc.handle_flowercula_swipe(x - 1, x, 2, 0);
+    }
+    assert_eq!(
+        fc.n_state, 4,
+        "a single swipe must not defeat Flowercula even at high mouse polling rates"
+    );
+    // 4 more slaps back-and-forth (total 5 slaps) should defeat Flowercula -> State 1
+    for slap in 0..4 {
+        if slap % 2 == 0 {
+            for x in (40..180).rev() {
+                fc.handle_flowercula_swipe(x + 1, x, 2, 0);
+            }
+        } else {
+            for x in 41..=180 {
+                fc.handle_flowercula_swipe(x - 1, x, 2, 0);
+            }
+        }
+    }
+    assert_eq!(
+        fc.n_state, 1,
+        "5 slaps across Flowercula must clear State 4 into Hit (State 1)"
+    );
 }
 
 #[test]

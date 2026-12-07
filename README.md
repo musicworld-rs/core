@@ -54,6 +54,8 @@ Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo`
 - [x] Optional hardware-recorded `.flac`/`.wav` soundtrack playback (`--music-dir`) with automatic `.sf2` MIDI synthesis fallback
 - [x] WebAssembly (`wasm32`) drag-and-drop web build (`crates/mw-web`)
 
+> **Parity Note:** While gameplay mechanics, physics, and screens are mapped directly from the original binary, some edge-case mechanics or timing quirks may still behave slightly differently from the original LG GS290 hardware. If you notice any discrepancy, please [open an issue](https://github.com/musicworld-rs/core/issues)!
+
 ## Web (WASM) build
 
 `crates/mw-web` is a browser frontend: canvas rendering + WebAudio (rustysynth MIDI via a
