@@ -3,7 +3,7 @@
 [![CI](https://github.com/musicworld-rs/core/actions/workflows/ci.yml/badge.svg)](https://github.com/musicworld-rs/core/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, ~2009 LG Cookie / Cookie Fresh GS290).
+Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, 2007 · LG Cookie / Cookie Fresh GS290).
 
 > **Bring Your Own Files:** This repository contains **zero copyrighted assets**. To play, supply your own raw compressed `MusicWorld.pxo` (directly off an LG GS290) or `uncompressed.pxo`, and optionally hardware-recorded `.flac` tracks or a General MIDI SoundFont (e.g. `LG GS290 Soundfont.sf2`) for music.
 >
@@ -75,7 +75,7 @@ ES modules + wasm require an HTTP server (not `file://`). Controls match the des
 
 ## Credits & Acknowledgments
 
-- **Original Game:** *Music World* by **Com2uS** (LG Cookie / Cookie Fresh GS290, 2009) — original staff credited in-game: Mingyu Kim (Programmer), Jiyoung Shin (Designer), Hyungun Cho (Sound), and Sarah Choi (Q.A).
+- **Original Game:** *Music World* by **Com2uS** (2007, LG Cookie / Cookie Fresh GS290) — original staff credited in-game: Mingyu Kim (Programmer), Jiyoung Shin (Designer), Hyungun Cho (Sound), and Sarah Choi (Q.A).
 - **LG GS290 / Cookie SoundFont (`LG GS290 Soundfont.sf2`):** **William B. Santos**, with ongoing accuracy reconstructions by **Buu342**.
 - **Game Preservation, Reverse Engineering & Hardware Recordings:** **[Buu342](https://github.com/buu342)** ([Music World RE write-up](https://buu342.me/blog/projects/00-MusicWorldRE.html)) for preserving the game files, documenting the PXO4/sprite formats, and recording the lossless LG Cookie Fresh soundtrack for the community.
 - **LGUI:** External tool ([code.google.com/archive/p/lgui](https://code.google.com/archive/p/lgui/)) previously used by the preservation community to produce `uncompressed.pxo` (no LGUI code is used in `musicworld-rs`; `mw-pxo`'s decompressor is an independent clean-room Rust implementation).

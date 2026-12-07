@@ -1,6 +1,6 @@
 # Architecture
 
-`musicworld-rs` is a clean-room 1:1 Rust rewrite of **Music World** (Com2uS, 2009, LG Cookie / Cookie Fresh GS290). Every gameplay mechanic, blitter mode, save-file field, beatmap offset, and UI screen is mapped directly from the original ARM Thumb-1 `PXO4` binary (`uncompressed.pxo`) with zero bundled copyrighted assets.
+`musicworld-rs` is a clean-room 1:1 Rust rewrite of **Music World** (Com2uS, 2007, LG Cookie / Cookie Fresh GS290). Every gameplay mechanic, blitter mode, save-file field, beatmap offset, and UI screen is mapped directly from the original ARM Thumb-1 `PXO4` binary (`uncompressed.pxo`) with zero bundled copyrighted assets.
 
 ## Workspace Layout
 

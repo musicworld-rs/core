@@ -4,7 +4,7 @@ Instructions and invariants for AI coding agents working on **musicworld-rs**.
 
 ## Project Overview
 
-`musicworld-rs` is a clean-room 1:1 Rust rewrite of **Music World** (Com2uS, 2009, LG Cookie Fresh GS290). The Cargo workspace has four crates:
+`musicworld-rs` is a clean-room 1:1 Rust rewrite of **Music World** (Com2uS, 2007, pre-installed on the LG Cookie / Cookie Fresh GS290). The Cargo workspace has four crates:
 
 - `crates/mw-pxo` — `PXO4` loader, 8 KB paged LZ77 decompressor, sprite/MIDI/WAV/chart parsers (no OS deps)
 - `crates/mw-core` — game state machine, `240×400` RGB565 renderer, 65-slot gameplay engine, 4 bosses, save format (no OS deps)

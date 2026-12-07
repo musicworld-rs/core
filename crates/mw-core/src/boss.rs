@@ -293,7 +293,7 @@ impl BossController {
 
     /// Flowercula swipe input (`0x1b2d2..0x1b348`, called on TouchMove while touch held).
     ///
-    /// On the original 2009 LG GS290 resistive touchscreen, `TouchMove` polled at ~30–60 Hz so
+    /// On the original LG GS290 resistive touchscreen, `TouchMove` polled at ~30–60 Hz so
     /// reaching `attack_target = 80` required ~5 vigorous slaps across Flowercula's face.
     /// Modern 125–1000 Hz mice/touchscreens fire far more move events per swipe, so we normalize
     /// progress by horizontal travel (`sub_var1` accumulates pixels; every `110 px` of swiping
