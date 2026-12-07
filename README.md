@@ -6,7 +6,7 @@
   <p>
     <a href="https://github.com/musicworld-rs/core/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/musicworld-rs/core/ci.yml?branch=main&style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status" /></a>
     <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-Engine-DEA584?style=for-the-badge&logo=rust&logoColor=black" alt="Rust Engine" /></a>
-    <a href="crates/mw-web"><img src="https://img.shields.io/badge/WebAssembly-Ready-654FF0?style=for-the-badge&logo=webassembly&logoColor=white" alt="WebAssembly Ready" /></a>
+    <a href="https://musicworld-rs.github.io/play/"><img src="https://img.shields.io/badge/Play%20in%20Browser-WebAssembly-325EE6?style=for-the-badge&logo=webassembly&logoColor=white" alt="Play in Browser" /></a>
     <a href="https://github.com/musicworld-rs/android/releases/latest"><img src="https://img.shields.io/github/v/release/musicworld-rs/android?style=for-the-badge&logo=android&logoColor=white&label=Download%20Android%20APK&color=3DDC84" alt="Download Android APK" /></a>
     <a href="LICENSE"><img src="https://img.shields.io/github/license/musicworld-rs/core?style=for-the-badge&logo=apache&logoColor=white&color=5E35B1" alt="Apache-2.0 License" /></a>
   </p>
@@ -25,6 +25,7 @@
 
 | Guide | What's Inside |
 |---|---|
+| [**Website & Web Player**](https://musicworld-rs.github.io/) | Live browser player ([`musicworld-rs.github.io/play`](https://musicworld-rs.github.io/play/)) and downloads hub |
 | [**Getting Started**](docs/GETTING_STARTED.md) | Desktop installation, CLI options, controls, FLAC/SoundFont setup, and WASM guide |
 | [**Architecture**](docs/ARCHITECTURE.md) | Crate layout, `PXO4` format, RGB565 blitter, 65-slot gameplay engine, bosses, and save layout |
 | [**Android App**](https://github.com/musicworld-rs/android) | Native Material 3 Expressive Android client ([**Download latest APK**](https://github.com/musicworld-rs/android/releases/latest)) |
