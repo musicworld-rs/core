@@ -25,6 +25,8 @@ use winit::window::{Window, WindowId};
 struct CliConfig {
     pxo_path: PathBuf,
     sf2_path: Option<PathBuf>,
+    music_dir: Option<PathBuf>,
+    sounds_dir: Option<PathBuf>,
     scale: usize,
     unlock_all: bool,
 }
@@ -39,10 +41,21 @@ fn find_default_file(candidates: &[&str]) -> Option<PathBuf> {
     None
 }
 
+fn find_default_dir(candidates: &[PathBuf]) -> Option<PathBuf> {
+    for p in candidates {
+        if p.is_dir() {
+            return Some(p.clone());
+        }
+    }
+    None
+}
+
 fn parse_args() -> CliConfig {
     let args: Vec<String> = env::args().collect();
     let mut pxo: Option<PathBuf> = None;
     let mut sf2: Option<PathBuf> = None;
+    let mut music_dir: Option<PathBuf> = None;
+    let mut midi_only = false;
     let mut scale: usize = 2;
     let mut unlock_all = false;
 
@@ -56,6 +69,14 @@ fn parse_args() -> CliConfig {
             "--sf2" if i + 1 < args.len() => {
                 sf2 = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--music-dir" if i + 1 < args.len() => {
+                music_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--midi-only" => {
+                midi_only = true;
+                i += 1;
             }
             "--scale" if i + 1 < args.len() => {
                 if let Ok(s) = args[i + 1].parse::<usize>() {
@@ -85,7 +106,7 @@ fn parse_args() -> CliConfig {
     let Some(pxo_path) = pxo_path else {
         eprintln!("Music World (Rust Rewrite) requires your own `MusicWorld.pxo` or `uncompressed.pxo` file.");
         eprintln!("Usage:");
-        eprintln!("  mw-app --pxo <path/to/MusicWorld.pxo> [--sf2 <path/to/soundfont.sf2>] [--scale 1..4] [--unlock-all]");
+        eprintln!("  mw-app --pxo <path/to/MusicWorld.pxo> [--music-dir <path/to/FLAC>] [--sf2 <path/to/soundfont.sf2>] [--midi-only] [--scale 1..4] [--unlock-all]");
         std::process::exit(1);
     };
 
@@ -97,9 +118,39 @@ fn parse_args() -> CliConfig {
         ])
     });
 
+    let (resolved_music_dir, resolved_sounds_dir) = if midi_only {
+        (None, None)
+    } else {
+        let mut music_candidates = vec![
+            PathBuf::from("FLAC"),
+            PathBuf::from("Music/FLAC"),
+            PathBuf::from("assets/FLAC"),
+            PathBuf::from("../Music-World/Music World/Music/FLAC"),
+        ];
+        let mut sounds_candidates = vec![
+            PathBuf::from("Sounds"),
+            PathBuf::from("assets/Sounds"),
+            PathBuf::from("../Music-World/Music World/Sounds"),
+        ];
+        if let Some(pxo_parent) = pxo_path.parent() {
+            music_candidates.push(pxo_parent.join("FLAC"));
+            music_candidates.push(pxo_parent.join("../Music/FLAC"));
+            sounds_candidates.push(pxo_parent.join("../Sounds"));
+        }
+        let mdir = music_dir.or_else(|| find_default_dir(&music_candidates));
+        if let Some(ref m) = mdir {
+            sounds_candidates.insert(0, m.join("../../Sounds"));
+            sounds_candidates.insert(1, m.join("../Sounds"));
+        }
+        let sdir = find_default_dir(&sounds_candidates);
+        (mdir, sdir)
+    };
+
     CliConfig {
         pxo_path,
         sf2_path,
+        music_dir: resolved_music_dir,
+        sounds_dir: resolved_sounds_dir,
         scale,
         unlock_all,
     }
@@ -310,14 +361,30 @@ fn main() {
     let cfg = parse_args();
     println!("Loading PXO4 binary: {}", cfg.pxo_path.display());
     let pxo = PxoFile::open(&cfg.pxo_path).expect("failed to parse PXO4 binary");
-    let audio = AudioBackend::new(&pxo, cfg.sf2_path.as_deref());
+    let audio = AudioBackend::new(
+        &pxo,
+        cfg.sf2_path.as_deref(),
+        cfg.music_dir.as_deref(),
+        cfg.sounds_dir.as_deref(),
+    );
+    if audio.flac_track_count > 0 {
+        println!(
+            "Hardware FLAC/WAV audio enabled ({} tracks from {})",
+            audio.flac_track_count,
+            cfg.music_dir
+                .as_ref()
+                .or(cfg.sounds_dir.as_ref())
+                .map(|p| p.display().to_string())
+                .unwrap_or_default()
+        );
+    }
     if audio.has_soundfont {
         println!(
             "SoundFont loaded: {}",
             cfg.sf2_path.as_ref().unwrap().display()
         );
-    } else {
-        println!("Note: No .sf2 SoundFont found — WAV SFX active, MIDI music muted (pass --sf2 <file.sf2>).");
+    } else if audio.flac_track_count == 0 {
+        println!("Note: No FLAC recordings or .sf2 SoundFont found — WAV SFX active, MIDI music muted (pass --music-dir <FLAC/> or --sf2 <file.sf2>).");
     }
 
     let save_path = PathBuf::from("savedata/MusicWorld.txt");

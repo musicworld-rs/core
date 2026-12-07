@@ -8,15 +8,15 @@ Open-source, clean-room **1:1 Rust rewrite** of **Music World** (Com2uS, ~2009 L
 
 - **`crates/mw-pxo`**: Pure-Rust `PXO4` / LG PXE binary parser and **built-in 8 KB paged LZ77 decompressor** (byte-for-byte verified against `uncompressed.pxo`). Extracts all sprites (1/2/4/8-bpp palettized bitmaps, exact transparency keys, signed anchor hotspots, RGB565 brightness curves), all 15 embedded MIDIs, all 7 embedded WAV SFX, song BPM/duration metadata, and all 30 beatmaps (10 songs × Easy/Normal/Hard).
 - **`crates/mw-core`**: Pure-Rust game engine and `240×400` RGB565 software renderer (zero OS dependencies — ready for native desktop and future WebAssembly targets). Uses sample-accurate audio timing so note charts stay locked to the music regardless of host frame rate.
-- **`crates/mw-app`**: Cross-platform desktop frontend built with `winit`, `softbuffer`, `cpal`, `rustysynth` (pure-Rust `.sf2` MIDI synthesis), and `hound` (in-memory WAV SFX).
+- **`crates/mw-app`**: Cross-platform desktop frontend built with `winit`, `softbuffer`, `cpal`, `claxon` (optional hardware-recorded `.flac` playback), `rustysynth` (pure-Rust `.sf2` MIDI synthesis fallback), and `hound` (in-memory WAV SFX).
 
 ## Running
 
 ```bash
-cargo run --release -p mw-app -- --pxo path/to/MusicWorld.pxo --sf2 path/to/soundfont.sf2
+cargo run --release -p mw-app -- --pxo path/to/MusicWorld.pxo [--music-dir path/to/FLAC] [--sf2 path/to/soundfont.sf2] [--midi-only] [--unlock-all]
 ```
 
-Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo` are auto-detected and loaded seamlessly. Save data is persisted in binary-compatible `savedata/MusicWorld.txt` (4,096 bytes).
+Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo` are auto-detected and loaded seamlessly. If a hardware-recorded `FLAC/` folder (and optional `Sounds/` folder) is found alongside the PXO or passed via `--music-dir`, lossless LG Cookie Fresh recordings are played automatically with seamless fallback to `.sf2` MIDI synthesis (pass `--midi-only` to force SoundFont MIDI). Save data is persisted in binary-compatible `savedata/MusicWorld.txt` (4,096 bytes).
 
 ### Controls
 - **Left Mouse Click / Drag**: Touchscreen input (tap, 3-hit consecutive tap, 16-direction drag, vinyl bonus scratch, menus)
@@ -62,4 +62,4 @@ ES modules + wasm require an HTTP server (not `file://`). Controls match the des
 - **LG GS290 / Cookie SoundFont (`LG GS290 Soundfont.sf2`):** **William B. Santos** ([willbsantos.weebly.com](http://willbsantos.weebly.com)), with ongoing accuracy reconstructions by **Buu342**.
 - **Game Preservation, Reverse Engineering & Hardware Recordings:** **Buu342** ([Music World RE write-up](https://buu342.me/blog/projects/00-MusicWorldRE.html)) for preserving the game files, documenting the PXO4/sprite formats, and recording the lossless LG Cookie Fresh soundtrack for the community.
 - **LGUI:** Reference PXO decompression tool ([code.google.com/archive/p/lgui](https://code.google.com/archive/p/lgui/)).
-- **Open-Source Dependencies:** Built with Rust and the [`winit`](https://crates.io/crates/winit), [`softbuffer`](https://crates.io/crates/softbuffer), [`cpal`](https://crates.io/crates/cpal), [`rustysynth`](https://crates.io/crates/rustysynth), [`hound`](https://crates.io/crates/hound), [`wasm-bindgen`](https://crates.io/crates/wasm-bindgen), and [`web-sys`](https://crates.io/crates/web-sys) crates.
+- **Open-Source Dependencies:** Built with Rust and the [`winit`](https://crates.io/crates/winit), [`softbuffer`](https://crates.io/crates/softbuffer), [`cpal`](https://crates.io/crates/cpal), [`claxon`](https://crates.io/crates/claxon), [`rustysynth`](https://crates.io/crates/rustysynth), [`hound`](https://crates.io/crates/hound), [`wasm-bindgen`](https://crates.io/crates/wasm-bindgen), and [`web-sys`](https://crates.io/crates/web-sys) crates.
