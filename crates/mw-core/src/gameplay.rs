@@ -1971,13 +1971,14 @@ impl GameplaySession {
         if gas_blink_hide {
             return;
         }
+        // Exact `0x0a40a` 25-slot HP bar sprite index mapping into `HP_BAR_9_TABLE`:
+        // 0..=13 tall (25px), 14 = step-down transition bar (`hp_bars_9[8]`, 20px), 15..=24 short (15px).
+        const HP_BAR_LUT: [usize; 25] = [
+            0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 8, 5, 5, 5, 6, 6, 6, 7, 7, 7, 7,
+        ];
         let filled = ((self.display_hp.clamp(0, self.max_hp) * 25) / self.max_hp.max(1)) as usize;
-        for i in 0..filled {
-            let bar_idx = if !assets.hp_bars_9.is_empty() {
-                (i * assets.hp_bars_9.len() / 25).min(assets.hp_bars_9.len() - 1)
-            } else {
-                0
-            };
+        for i in 0..filled.min(25) {
+            let bar_idx = HP_BAR_LUT[i];
             let va = assets
                 .hp_bars_9
                 .get(bar_idx)
