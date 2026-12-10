@@ -86,7 +86,8 @@ Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo`
 - [x] Exact 30-chart beatmap parser (`0x0C663C`, BPM table `0x0C6484`, sync offsets `0x01CA28`)
 - [x] `240×400` RGB565 software renderer with 7 blend modes and 1:1 brightness fade curve (`0x03994`)
 - [x] All 33 menu, cutscene, pause, result, and game-over screens verified at **95.3%–100.0% exact pixel match** against an ARM emulator oracle
-- [x] Complete Story Mode (4 Islands, Intro Orchestra & 9-panel Comic, Boss Warning Siren & Pre-Battle Comics, Grand Ending Credits)
+- [x] The original's menu button animations (grow in, press, shrink out) on every menu, the pause menu and the results screen, checked frame by frame against the real game running in a full-system GS290 emulator
+- [x] Complete Story Mode (4 Islands, Intro Orchestra & 9-panel Comic, Boss Warning Siren, Pre-Battle Comics with each boss's looping "weakness" demo, Grand Ending Credits)
 - [x] All Note Mechanics (Tap, 3-hit Consecutive Taps, 16-direction Drag Sliders, Bonus Scratch Vinyl Disk, Fever ×2, exact `0x0D7E8` scoring)
 - [x] All 4 Boss Battles (Flowercula, Kongga, Space Invader, Prince Shutter), DJ Mode, and Crazy Mode
 - [x] Binary-compatible `MusicWorld.txt` (4,096-byte) save persistence + optional `--unlock-all`

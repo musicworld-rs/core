@@ -8,7 +8,7 @@
 core/
 ├── crates/
 │   ├── mw-pxo/    # PXO4 container parser, 8 KB paged LZ77 decompressor, asset/chart extractors
-│   ├── mw-core/   # Platform-independent game engine, 240x400 RGB565 renderer, boss/note logic
+│   ├── mw-core/   # Platform-independent game engine, 240x400 RGB565 renderer, boss/note logic, menus and cutscenes
 │   ├── mw-firmware/ # Firmware import: identifies the phone, extracts MusicWorld.pxo, staged report
 │   ├── mw-jbs/    # The phone's own MIDI synth on a small ARM interpreter (phone-exact music, SoundFont)
 │   ├── mw-app/    # Native desktop frontend (winit + softbuffer + cpal + claxon + rustysynth + hound)
@@ -57,6 +57,13 @@ core/
 
 - Both menus/cutscenes (`MENU_TICK_MS = 50.0`) and gameplay logic (`LOGIC_TICK_MS = 50.0`) run at the original LG GS290's native **20 Hz (`50 ms/tick`)** cadence.
 - Render presentation runs at 60 FPS on desktop (`winit` + `softbuffer`) while stepping deterministic 50 ms logic ticks.
+
+### Menus & Cutscenes (`game.rs`, `boss_demo.rs`)
+
+- **One button animation for every menu** (`0x19da6`): a step counter goes `0 → 4` on entry (one step every two frames, 4 = idle). A tap sets step 5 and the counter keeps going: the tapped button turns orange, every button shrinks to a dot, the select/back sound plays at step 6, and the screen's own handler runs once it passes 8. Touches are only taken while idle. Button frames come from the game's own tables (`0x0169A9A4`: 5 styles × 8 frames, widths `0xa606`, heights `0xa524`), so nothing is hand-tuned. The main menu, game mode, difficulty, story continue, pause, results, intro and boss-comic buttons all use it.
+- **Cutscenes are decoded from their draw routines**, not reconstructed by eye: the intro orchestra and electric beam (`0x12aea`), the two intro comic pages, the boss siren and comics (`0x112f2`, `0x0fec4`), and the results screen's clear animations.
+- **Boss "weakness" demos** (`boss_demo.rs`): each boss comic ends with a looping demo of how to beat that boss. The draw calls were recorded one by one from the original running in the parity oracle and are replayed in order: a short lead-in, then a loop (18 frames for Flowercula and Kongga, 114 for Space Invader, 30 for Prince Shutter). Sprites are referenced by reference-build address, so other builds find them through the anchors like every other constant.
+- **Verification**: animations are compared frame by frame with recordings of the real game running on the real phone OS in a full-system GS290 emulator. Its 22 px status bar is not part of the recreation: when comparing, items pinned to the top are offset by 22 px, centred items by 11 px and items pinned to the bottom by nothing.
 
 ### 65-Slot Gameplay Engine (`gameplay.rs`, `boss.rs`)
 

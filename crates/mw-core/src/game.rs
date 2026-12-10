@@ -10,6 +10,7 @@
 use crate::assets::{addr, AssetBank};
 use crate::audio::AudioCommand;
 use crate::boss::{is_boss_song, BossController};
+use crate::boss_demo::BOSS_DEMOS;
 use crate::gameplay::{GameplaySession, PlayMode, StageResult};
 use crate::renderer::{BlendMode, ClipRect, Renderer};
 use crate::save::{HighScoreRecord, SaveData};
@@ -28,6 +29,20 @@ const HALF_H: i32 = (SCREEN_HEIGHT / 2) as i32; // 200
 /// possible" wake-up, while the ARM9 software renderer + LCD naturally pace every
 /// state (gameplay, menus, comics, cutscenes, instructions) at `~20 Hz` (`50 ms/tick`).
 const MENU_TICK_MS: f64 = 50.0;
+/// `[menu+0x2c]` value for the back button (always the screen's last button in the real game).
+const MENU_BACK: i32 = 99;
+/// Label-only menu button (`0xa524`/`0xa606`: 60 x 30), e.g. the cutscenes' `skip` and `START`.
+const BTN_LABEL_ONLY: u32 = 8;
+/// Cutscene `skip`/`START` button centre: `400 - 30 / 2 - 2` (`0x16436`).
+const INTRO_BTN_Y: i32 = 383;
+/// `START`, set up in place of `skip`, sits one pixel higher: its y uses the short-pill height
+/// (`400 - 33 / 2 - 2`, `0x18ae6` / `0x18d16`).
+const START_BTN_Y: i32 = 382;
+/// Menu button types (`[button+0x00]`, rows of `BTN_BG_TABLE`).
+const BTN_LONG_PILL: u32 = 1;
+const BTN_MEDIUM_PILL: u32 = 2;
+const BTN_BUBBLE: u32 = 4;
+const BTN_BACK: u32 = 5;
 
 /// Exact 6 non-boss songs playable in DJ Mode (`0x1b1fe..0x1b21c`).
 const DJ_SONGS: [usize; 6] = [0, 1, 3, 4, 6, 7];
@@ -232,7 +247,9 @@ pub struct MusicWorldGame {
     state_time_ms: f64,
     tick_accum_ms: f64,
     pub state_frame: i32,
-    anim_step: i32, // 0..4 intro, 4 idle
+    anim_step: i32, // 0..4 intro, 4 idle, 5..8 exit (`0x19da6`)
+    /// Button pressed to start the exit animation (`[menu+0x2c]`); `MENU_BACK` for the back button.
+    menu_pressed: Option<i32>,
     slide_timer: i32,
     prev_state: GameState,
 
@@ -295,6 +312,7 @@ impl MusicWorldGame {
             tick_accum_ms: 0.0,
             state_frame: 0,
             anim_step: 0,
+            menu_pressed: None,
             slide_timer: 0,
             prev_state: GameState::MainMenu,
             play_mode: PlayMode::Story,
@@ -359,10 +377,23 @@ impl MusicWorldGame {
         self.persist_save();
     }
 
+    /// Back to the pause menu from Instructions or Settings: like entering the Pause state
+    /// (`0x0b`, `0x17a42`), its buttons are set up again and grow in.
+    fn reopen_pause_menu(&mut self) {
+        self.state = GameState::Gameplay;
+        self.anim_step = 0;
+        self.menu_pressed = None;
+    }
+
     pub fn toggle_pause(&mut self) {
         if self.state == GameState::Gameplay {
             if let Some(sess) = &mut self.session {
                 sess.paused = !sess.paused;
+                if sess.paused {
+                    // Entering Pause sets up its four buttons (`0x17a42`): they grow in.
+                    self.anim_step = 0;
+                    self.menu_pressed = None;
+                }
                 self.audio_queue.push(if sess.paused {
                     AudioCommand::PauseBgm
                 } else {
@@ -391,6 +422,7 @@ impl MusicWorldGame {
         self.tick_accum_ms = 0.0;
         self.state_frame = 0;
         self.anim_step = 0;
+        self.menu_pressed = None;
         self.slide_timer = 0;
         match next {
             GameState::Title => {
@@ -402,12 +434,6 @@ impl MusicWorldGame {
             GameState::MainMenu => {
                 self.jukebox_playing = false;
                 self.audio_queue.push(AudioCommand::StopBgm);
-            }
-            GameState::IntroCutscene => {
-                self.audio_queue.push(AudioCommand::PlayMidi {
-                    track: MidiTrack::IntroFanfare,
-                    looping: false,
-                });
             }
             GameState::BossIntro => {
                 self.audio_queue.push(AudioCommand::StopBgm);
@@ -475,9 +501,35 @@ impl MusicWorldGame {
         if self.slide_timer > 0 {
             self.slide_timer -= 1;
         }
-        // Exact button entry anim (`0x19da6`: increments every even frame `0 -> 4` over 8 frames)
-        if self.anim_step < 4 && (self.state_frame & 1) == 0 {
-            self.anim_step += 1;
+        // Exact menu button animation (`0x19da6`): every even frame the step counts 0 -> 4 on entry
+        // (4 = idle). A tap sets 5 and it keeps counting: the select/back sound plays at 6, and once
+        // it passes 8 the screen's exit handler runs (`0x19e1a`).
+        if (self.state_frame & 1) == 0 {
+            if self.anim_step < 4 {
+                self.anim_step += 1;
+            } else if self.anim_step > 4 && self.menu_pressed.is_some() {
+                self.anim_step += 1;
+                if self.anim_step == 6 {
+                    // The result screen keeps its own sounds: Story EXIT backs out, the rest select.
+                    let back = if self.state == GameState::Gameplay {
+                        false // Pause (`0x19e4e`): every button selects
+                    } else if self.state == GameState::Result {
+                        self.play_mode == PlayMode::Story && self.menu_pressed == Some(0)
+                    } else {
+                        self.menu_pressed == Some(MENU_BACK)
+                    };
+                    let sfx = if back {
+                        WavSfx::MenuBack
+                    } else {
+                        WavSfx::MenuSelect
+                    };
+                    self.audio_queue.push(AudioCommand::PlayWav(sfx));
+                }
+                if self.anim_step > 8 {
+                    self.finish_menu_exit();
+                    return;
+                }
+            }
         }
 
         match self.state {
@@ -488,20 +540,38 @@ impl MusicWorldGame {
                 }
             }
             GameState::IntroCutscene => {
-                let phase = self.state_frame / 3;
-                if (65..90).contains(&phase) && (self.state_frame % 12) == 10 {
-                    self.audio_queue
-                        .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
+                // `0x12aea`: the fanfare starts with the orchestra (p == 21), the attack music with
+                // the beam (first frame of p 52), and each comic panel lands with a bang.
+                let f = self.state_frame;
+                let phase = f / 3;
+                if phase == 25 && f % 3 == 0 {
+                    self.audio_queue.push(AudioCommand::PlayMidi {
+                        track: MidiTrack::IntroFanfare,
+                        looping: false,
+                    });
                 }
-                if phase == 45 {
+                if f == 56 * 3 {
                     self.audio_queue.push(AudioCommand::PlayMidi {
                         track: MidiTrack::IntroAttack,
                         looping: false,
                     });
                 }
+                let panel_beat = (65..81).contains(&phase) || (90..106).contains(&phase);
+                if panel_beat && f % 12 == 10 {
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
+                }
             }
             GameState::BossIntro => {
-                if self.state_frame == 5 {
+                // `0x0fec4`: while panels are still coming out, a bang every 20 frames from 16
+                // (`(frame - 36) % 20 == 0`, signed), i.e. frames 16 and 36.
+                let f = self.state_frame;
+                let world = self.songs[self.selected_song].world.min(3);
+                let shown = (f - 5) / 7;
+                if f >= 5
+                    && (1..=BOSS_COMIC_COUNTS[world] as i32).contains(&shown)
+                    && (f - 36) % 20 == 0
+                {
                     self.audio_queue
                         .push(AudioCommand::PlayWav(WavSfx::CutsceneBang));
                 }
@@ -563,10 +633,26 @@ impl MusicWorldGame {
                             // when the 22-frame boss explosion sequence hands off to the Result Card.
                             if self.state_frame == 22 {
                                 self.anim_step = 0;
+                                self.menu_pressed = None;
                             }
                             defeat.step(self.state_frame);
+                        } else if self.play_mode != PlayMode::DjMode {
+                            // Exact non-boss clear (`0x192c4`): 20 frames of the puzzle finishing,
+                            // then (frame 20) every tile revealed and the buttons set up (`0x0f64e`).
+                            if let Some(sess) = &mut self.session {
+                                if self.state_frame < 20 {
+                                    sess.stage_clear_tick(self.state_frame);
+                                } else if self.state_frame == 20 {
+                                    sess.stage_clear_reveal_all();
+                                }
+                            }
+                            if self.state_frame == 20 {
+                                self.anim_step = 0;
+                                self.menu_pressed = None;
+                            }
                         }
-                        let sub = self.state_frame - 24;
+                        // Card timeline: `f - 24` after a boss (`0x0ee78`), `f - 28` otherwise (`0x0afe6`).
+                        let sub = self.state_frame - self.result_card_start();
                         if sub == 7 && res.accuracy_pct > 0 {
                             self.audio_queue.push(AudioCommand::PlayMidi {
                                 track: MidiTrack::ScoreCounting,
@@ -653,24 +739,22 @@ impl MusicWorldGame {
             GameState::GameMode => self.touch_game_mode(action, x, y),
             GameState::Difficulty => self.touch_difficulty(action, x, y),
             GameState::Instructions => self.touch_instructions(action, x, y),
-            GameState::IntroCutscene => {
-                if action == TouchAction::Up {
-                    self.audio_queue
-                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                    self.audio_queue.push(AudioCommand::StopBgm);
-                    self.selected_song = 0;
-                    self.world_map_play_unlock_anim = false;
-                    self.enter_state(GameState::WorldMap);
+            GameState::IntroCutscene | GameState::BossIntro => {
+                // The `skip` / `START` button (`0x19996` hit box, 60 x 30).
+                let btn_y = if self.cutscene_start_shown() {
+                    START_BTN_Y
+                } else {
+                    INTRO_BTN_Y
+                };
+                if action == TouchAction::Up
+                    && self.menu_idle()
+                    && (x - HALF_W).abs() <= 30
+                    && (y - btn_y).abs() <= 15
+                {
+                    self.begin_menu_exit(0);
                 }
             }
             GameState::WorldMap => self.touch_world_map(action, x, y),
-            GameState::BossIntro => {
-                if action == TouchAction::Up {
-                    self.audio_queue
-                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                    self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
-                }
-            }
             GameState::SongSelect => self.touch_song_select(action, x, y),
             GameState::JukeBox => self.touch_jukebox(action, x, y),
             GameState::Settings => self.touch_settings(action, x, y),
@@ -700,158 +784,259 @@ impl MusicWorldGame {
         (x - 17).abs() <= 23 && (y - 383).abs() <= 23
     }
 
+    /// Start the exit animation for button `idx` (`[menu+0x2c] = idx`, step = 5).
+    /// Touches are only taken while the menu is idle (step 4).
+    fn begin_menu_exit(&mut self, idx: i32) {
+        self.menu_pressed = Some(idx);
+        self.anim_step = 5;
+    }
+
+    /// Whether a menu tap can start an exit now (idle at step 4, nothing pressed yet).
+    fn menu_idle(&self) -> bool {
+        self.anim_step == 4 && self.menu_pressed.is_none()
+    }
+
+    /// The exit animation finished: do what the pressed button does (`0x19e1a` per-screen handlers).
+    fn finish_menu_exit(&mut self) {
+        let Some(idx) = self.menu_pressed.take() else {
+            return;
+        };
+        match self.state {
+            GameState::MainMenu => self.activate_main_menu(idx),
+            GameState::StoryContinue => self.activate_story_continue(idx),
+            GameState::GameMode => self.activate_game_mode(idx),
+            GameState::Difficulty => self.activate_difficulty(idx),
+            GameState::Result => self.activate_result(idx),
+            GameState::Gameplay => self.activate_pause(idx),
+            GameState::IntroCutscene => {
+                self.audio_queue.push(AudioCommand::StopBgm);
+                self.selected_song = 0;
+                self.world_map_play_unlock_anim = false;
+                self.enter_state(GameState::WorldMap);
+            }
+            GameState::BossIntro => {
+                self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+            }
+            _ => {}
+        }
+    }
+
+    /// Pause buttons after their exit animation.
+    fn activate_pause(&mut self, idx: i32) {
+        match idx {
+            // Restart re-enters the song-start state (0x0a, 0), exactly like ReTRY on the results
+            // screen (`0x197fe`): the song starts over. Verified on the real game in a full-system emulator.
+            0 => {
+                self.audio_queue.push(AudioCommand::StopBgm);
+                self.start_song(self.play_mode, self.selected_song, self.selected_diff);
+            }
+            1 => {
+                self.inst_page = 0;
+                self.inst_from_story = false;
+                self.inst_from_pause = true;
+                self.enter_state(GameState::Instructions);
+            }
+            2 => {
+                self.settings_from_pause = true;
+                self.settings_sel_row = 1;
+                self.enter_state(GameState::Settings);
+            }
+            3 => {
+                self.audio_queue.push(AudioCommand::StopBgm);
+                self.enter_state(GameState::MainMenu);
+            }
+            _ => {}
+        }
+    }
+
+    /// First frame of the result card's timeline (`[0x017064fc + 0x4c] = f - start`).
+    fn result_card_start(&self) -> i32 {
+        if self.boss_defeat.is_some() {
+            24
+        } else {
+            28
+        }
+    }
+
+    /// Frame the result buttons are set up (`0x0f64e`): 22 after a boss, 20 after a normal
+    /// stage. DJ mode keeps them from the start.
+    fn result_buttons_from(&self) -> i32 {
+        if self.play_mode == PlayMode::DjMode {
+            0
+        } else if self.boss_defeat.is_some() {
+            22
+        } else {
+            20
+        }
+    }
+
     fn touch_main_menu(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
+        if action != TouchAction::Up || !self.menu_idle() {
             return;
         }
         for i in 0..6 {
             let cy = 105 + i * 40;
             if (x - 120).abs() <= 90 && (y - cy).abs() <= 18 {
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                match i {
-                    0 => self.enter_state(GameState::GameMode),
-                    1 => self.enter_state(GameState::JukeBox),
-                    2 => {
-                        self.inst_page = 0;
-                        self.inst_from_story = false;
-                        self.inst_from_pause = false;
-                        self.enter_state(GameState::Instructions);
-                    }
-                    3 => {
-                        self.settings_from_pause = false;
-                        self.settings_sel_row = 1;
-                        self.enter_state(GameState::Settings);
-                    }
-                    4 => self.enter_state(GameState::HighScoreMode),
-                    5 => self.exit_requested = true,
-                    _ => {}
-                }
+                self.begin_menu_exit(i);
                 return;
             }
         }
         if Self::hit_back_btn(x, y) {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::Title);
+            self.begin_menu_exit(MENU_BACK);
+        }
+    }
+
+    fn activate_main_menu(&mut self, idx: i32) {
+        match idx {
+            0 => self.enter_state(GameState::GameMode),
+            1 => self.enter_state(GameState::JukeBox),
+            2 => {
+                self.inst_page = 0;
+                self.inst_from_story = false;
+                self.inst_from_pause = false;
+                self.enter_state(GameState::Instructions);
+            }
+            3 => {
+                self.settings_from_pause = false;
+                self.settings_sel_row = 1;
+                self.enter_state(GameState::Settings);
+            }
+            4 => self.enter_state(GameState::HighScoreMode),
+            5 => self.exit_requested = true,
+            MENU_BACK => self.enter_state(GameState::Title),
+            _ => {}
         }
     }
 
     fn touch_story_continue(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
+        if action != TouchAction::Up || !self.menu_idle() {
             return;
         }
         if Self::hit_back_btn(x, y) {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::GameMode);
-            return;
+            self.begin_menu_exit(MENU_BACK);
+        } else if (x - 120).abs() <= 90 && (y - 120).abs() <= 20 {
+            self.begin_menu_exit(0); // Continue
+        } else if (x - 120).abs() <= 90 && (y - 160).abs() <= 20 {
+            self.begin_menu_exit(1); // New Game
         }
-        // Continue (120, 120) (`0x195a4`: restores saved diff + stage)
-        if (x - 120).abs() <= 90 && (y - 120).abs() <= 20 {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.selected_diff = Difficulty::from_index(self.save.story_continue_diff);
-            self.selected_song = self.save.story_continue_stage.min(9);
-            self.world_map_play_unlock_anim = false;
-            if self.selected_song.is_multiple_of(3) {
-                // Show World Map with all cleared worlds brightly unlocked, already settled.
-                self.enter_state(GameState::WorldMap);
-                self.state_frame = 21;
-            } else if self.selected_song % 3 == 2 {
-                self.enter_state(GameState::BossIntro);
-            } else {
-                self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+    }
+
+    fn activate_story_continue(&mut self, idx: i32) {
+        match idx {
+            MENU_BACK => self.enter_state(GameState::GameMode),
+            // Continue (`0x195a4`: restores saved diff + stage)
+            0 => {
+                self.selected_diff = Difficulty::from_index(self.save.story_continue_diff);
+                self.selected_song = self.save.story_continue_stage.min(9);
+                self.world_map_play_unlock_anim = false;
+                if self.selected_song.is_multiple_of(3) {
+                    // Show World Map with all cleared worlds brightly unlocked, already settled.
+                    self.enter_state(GameState::WorldMap);
+                    self.state_frame = 21;
+                } else if self.selected_song % 3 == 2 {
+                    self.enter_state(GameState::BossIntro);
+                } else {
+                    self.start_song(PlayMode::Story, self.selected_song, self.selected_diff);
+                }
             }
-            return;
-        }
-        // New Game (120, 160)
-        if (x - 120).abs() <= 90 && (y - 160).abs() <= 20 {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.save.reset_story_progress();
-            self.persist_save();
-            self.selected_song = 0;
-            self.enter_state(GameState::Difficulty);
+            // New Game
+            1 => {
+                self.save.reset_story_progress();
+                self.persist_save();
+                self.selected_song = 0;
+                self.enter_state(GameState::Difficulty);
+            }
+            _ => {}
         }
     }
 
     fn touch_game_mode(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
+        if action != TouchAction::Up || !self.menu_idle() {
             return;
         }
         if Self::hit_back_btn(x, y) {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::MainMenu);
+            self.begin_menu_exit(MENU_BACK);
             return;
         }
         let hit = |cx: i32, cy: i32| (x - cx).pow(2) + (y - cy).pow(2) <= 50 * 50;
         if hit(60, 137) {
-            self.play_mode = PlayMode::Story;
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            if self.save.has_story_continue() {
-                self.enter_state(GameState::StoryContinue);
-            } else {
+            self.begin_menu_exit(0);
+        } else if hit(180, 137) && !self.save.is_freeplay_locked() {
+            self.begin_menu_exit(1);
+        } else if hit(60, 260) {
+            self.begin_menu_exit(2);
+        } else if hit(180, 260) && !self.save.is_crazy_locked() {
+            self.begin_menu_exit(3);
+        }
+    }
+
+    fn activate_game_mode(&mut self, idx: i32) {
+        match idx {
+            MENU_BACK => self.enter_state(GameState::MainMenu),
+            0 => {
+                self.play_mode = PlayMode::Story;
+                if self.save.has_story_continue() {
+                    self.enter_state(GameState::StoryContinue);
+                } else {
+                    self.enter_state(GameState::Difficulty);
+                }
+            }
+            1..=3 => {
+                self.play_mode = match idx {
+                    1 => PlayMode::FreePlay,
+                    2 => PlayMode::DjMode,
+                    _ => PlayMode::Crazy,
+                };
                 self.enter_state(GameState::Difficulty);
             }
-        } else if hit(180, 137) && !self.save.is_freeplay_locked() {
-            self.play_mode = PlayMode::FreePlay;
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.enter_state(GameState::Difficulty);
-        } else if hit(60, 260) {
-            self.play_mode = PlayMode::DjMode;
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.enter_state(GameState::Difficulty);
-        } else if hit(180, 260) && !self.save.is_crazy_locked() {
-            self.play_mode = PlayMode::Crazy;
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.enter_state(GameState::Difficulty);
+            _ => {}
         }
     }
 
     fn touch_difficulty(&mut self, action: TouchAction, x: i32, y: i32) {
-        if action != TouchAction::Up {
+        if action != TouchAction::Up || !self.menu_idle() {
             return;
         }
         if Self::hit_back_btn(x, y) {
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-            self.enter_state(GameState::GameMode);
+            self.begin_menu_exit(MENU_BACK);
             return;
         }
         let hit = |cx: i32, cy: i32| (x - cx).pow(2) + (y - cy).pow(2) <= 50 * 50;
-        let chosen = if hit(60, 140) && !self.save.is_diff_locked(self.play_mode, 0) {
-            Some(Difficulty::Easy)
-        } else if hit(180, 140) && !self.save.is_diff_locked(self.play_mode, 1) {
-            Some(Difficulty::Normal)
-        } else if hit(120, 260) && !self.save.is_diff_locked(self.play_mode, 2) {
-            Some(Difficulty::Hard)
+        let chosen = if hit(60, 140) {
+            Some(0)
+        } else if hit(180, 140) {
+            Some(1)
+        } else if hit(120, 260) {
+            Some(2)
         } else {
             None
         };
-        if let Some(diff) = chosen {
-            self.selected_diff = diff;
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            if self.play_mode == PlayMode::Story {
-                self.selected_song = 0;
-                self.world_map_play_unlock_anim = false;
-                if !self.save.tutorial_seen {
-                    self.inst_page = 0;
-                    self.inst_from_story = true;
-                    self.inst_from_pause = false;
-                    self.enter_state(GameState::Instructions);
-                } else {
-                    self.enter_state(GameState::IntroCutscene);
-                }
-            } else {
-                self.enter_state(GameState::SongSelect);
+        if let Some(d) = chosen {
+            if !self.save.is_diff_locked(self.play_mode, d as usize) {
+                self.begin_menu_exit(d);
             }
+        }
+    }
+
+    fn activate_difficulty(&mut self, idx: i32) {
+        if idx == MENU_BACK {
+            self.enter_state(GameState::GameMode);
+            return;
+        }
+        self.selected_diff = Difficulty::from_index(idx as usize);
+        if self.play_mode == PlayMode::Story {
+            self.selected_song = 0;
+            self.world_map_play_unlock_anim = false;
+            if !self.save.tutorial_seen {
+                self.inst_page = 0;
+                self.inst_from_story = true;
+                self.inst_from_pause = false;
+                self.enter_state(GameState::Instructions);
+            } else {
+                self.enter_state(GameState::IntroCutscene);
+            }
+        } else {
+            self.enter_state(GameState::SongSelect);
         }
     }
 
@@ -865,7 +1050,7 @@ impl MusicWorldGame {
                 .push(AudioCommand::PlayWav(WavSfx::MenuBack));
             if self.inst_from_pause {
                 self.inst_from_pause = false;
-                self.state = GameState::Gameplay;
+                self.reopen_pause_menu();
             } else if self.inst_from_story {
                 self.enter_state(GameState::Difficulty);
             } else {
@@ -892,7 +1077,7 @@ impl MusicWorldGame {
             self.persist_save();
             if self.inst_from_pause {
                 self.inst_from_pause = false;
-                self.state = GameState::Gameplay;
+                self.reopen_pause_menu();
             } else if self.inst_from_story {
                 self.enter_state(GameState::IntroCutscene);
             } else {
@@ -1064,7 +1249,7 @@ impl MusicWorldGame {
                 .push(AudioCommand::PlayWav(WavSfx::MenuBack));
             if self.settings_from_pause {
                 self.settings_from_pause = false;
-                self.state = GameState::Gameplay;
+                self.reopen_pause_menu();
             } else {
                 self.enter_state(GameState::MainMenu);
             }
@@ -1190,33 +1375,24 @@ impl MusicWorldGame {
             if action != TouchAction::Up {
                 return;
             }
-            // Exact 4-button Pause overlay (`0x17a48`, y = 170, 210, 250, 290)
-            if (x - 120).abs() <= 90 && (y - 170).abs() <= 18 {
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                self.toggle_pause();
-            } else if (x - 120).abs() <= 90 && (y - 210).abs() <= 18 {
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                self.inst_page = 0;
-                self.inst_from_story = false;
-                self.inst_from_pause = true;
-                self.enter_state(GameState::Instructions);
-            } else if (x - 120).abs() <= 90 && (y - 250).abs() <= 18 {
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                self.settings_from_pause = true;
-                self.settings_sel_row = 1;
-                self.enter_state(GameState::Settings);
-            } else if (x - 120).abs() <= 90 && (y - 290).abs() <= 18 {
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-                self.audio_queue.push(AudioCommand::StopBgm);
-                self.enter_state(GameState::MainMenu);
-            } else if Self::hit_back_btn(x, y) {
-                self.audio_queue
-                    .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-                self.toggle_pause();
+            // Exact 4-button Pause overlay (`0x17a48`, y = 170, 210, 250, 290): menu buttons,
+            // so a tap counts only while idle and runs the exit animation first (`0x19da6`).
+            if Self::hit_back_btn(x, y) {
+                if self.anim_step <= 4 && self.menu_pressed.is_none() {
+                    self.audio_queue
+                        .push(AudioCommand::PlayWav(WavSfx::MenuBack));
+                    self.toggle_pause();
+                }
+                return;
+            }
+            if !self.menu_idle() {
+                return;
+            }
+            for i in 0..4 {
+                if (x - 120).abs() <= 90 && (y - (170 + i * 40)).abs() <= 18 {
+                    self.begin_menu_exit(i);
+                    return;
+                }
             }
             return;
         }
@@ -1263,52 +1439,50 @@ impl MusicWorldGame {
             return;
         }
 
-        // Don't allow skipping during the 22-frame boss defeat explosion sequence (`0x192be`).
-        if self.boss_defeat.is_some() && self.state_frame < 22 {
+        // The buttons only exist once the clear animation hands over (`0x0f64e`), and take a tap
+        // only while idle (`0x19da6`); the tap runs the menu exit animation before acting.
+        if self.state_frame < self.result_buttons_from() || !self.menu_idle() {
             return;
         }
-
-        // Stage Clear bottom buttons (`0x0f64e` + `0x197c0`):
-        // - Story Mode: left = EXIT (`MainMenu`), right = NEXT (`State 0x0a/4` WorldMap/BossIntro/Scroll)
-        // - FreePlay / DJ / Crazy: left = ReTRY (`start_song`), right = EXIT (`SongSelect`)
         if y >= 350 {
-            if x < 120 {
-                if self.play_mode == PlayMode::Story {
-                    // Story Mode Left = EXIT -> Main Menu (`0x197e4`)
-                    self.audio_queue
-                        .push(AudioCommand::PlayWav(WavSfx::MenuBack));
-                    self.audio_queue.push(AudioCommand::StopBgm);
-                    self.enter_state(GameState::MainMenu);
-                } else {
-                    // Non-Story Left = ReTRY (`0x197fe`)
-                    self.audio_queue
-                        .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-                    self.start_song(self.play_mode, self.selected_song, self.selected_diff);
-                }
-                return;
-            }
-            // Right button (`0x197d6` / `0x197f4`)
-            self.audio_queue
-                .push(AudioCommand::PlayWav(WavSfx::MenuSelect));
-            self.audio_queue.push(AudioCommand::StopBgm);
+            self.begin_menu_exit(if x < 120 { 0 } else { 1 });
+        }
+    }
+
+    /// Result buttons after their exit animation (`0x197c0`):
+    /// - Story Mode: left = EXIT (`MainMenu`), right = NEXT (`State 0x0a/4` WorldMap/BossIntro/Scroll)
+    /// - FreePlay / DJ / Crazy: left = ReTRY (`start_song`), right = EXIT (`SongSelect`)
+    fn activate_result(&mut self, idx: i32) {
+        if idx == 0 {
             if self.play_mode == PlayMode::Story {
-                let next_song = (self.selected_song + 1).min(10);
-                self.selected_song = next_song;
-                if next_song < 9 && next_song % 3 == 2 {
-                    // Stage 2 -> Boss 1 (2), Stage 5 -> Boss 2 (5), Stage 8 -> Boss 3 (8):
-                    // Enter Boss Warning Siren + Pre-Battle Comic (`0x11322` + `0x0fec4`).
-                    self.world_map_play_unlock_anim = false;
-                    self.enter_state(GameState::BossIntro);
-                } else {
-                    // `next_song == 1, 4, 7`: Stage Transition Scroll (`0x119b8`).
-                    // `next_song == 3, 6, 9, 10`: World Map World-Clear / Unlock animation (`0x112f2`)!
-                    self.world_map_play_unlock_anim =
-                        next_song == 3 || next_song == 6 || next_song == 9 || next_song == 10;
-                    self.enter_state(GameState::WorldMap);
-                }
+                // Story Mode Left = EXIT -> Main Menu (`0x197e4`)
+                self.audio_queue.push(AudioCommand::StopBgm);
+                self.enter_state(GameState::MainMenu);
             } else {
-                self.enter_state(GameState::SongSelect);
+                // Non-Story Left = ReTRY (`0x197fe`)
+                self.start_song(self.play_mode, self.selected_song, self.selected_diff);
             }
+            return;
+        }
+        // Right button (`0x197d6` / `0x197f4`)
+        self.audio_queue.push(AudioCommand::StopBgm);
+        if self.play_mode == PlayMode::Story {
+            let next_song = (self.selected_song + 1).min(10);
+            self.selected_song = next_song;
+            if next_song < 9 && next_song % 3 == 2 {
+                // Stage 2 -> Boss 1 (2), Stage 5 -> Boss 2 (5), Stage 8 -> Boss 3 (8):
+                // Enter Boss Warning Siren + Pre-Battle Comic (`0x11322` + `0x0fec4`).
+                self.world_map_play_unlock_anim = false;
+                self.enter_state(GameState::BossIntro);
+            } else {
+                // `next_song == 1, 4, 7`: Stage Transition Scroll (`0x119b8`).
+                // `next_song == 3, 6, 9, 10`: World Map World-Clear / Unlock animation (`0x112f2`)!
+                self.world_map_play_unlock_anim =
+                    next_song == 3 || next_song == 6 || next_song == 9 || next_song == 10;
+                self.enter_state(GameState::WorldMap);
+            }
+        } else {
+            self.enter_state(GameState::SongSelect);
         }
     }
 
@@ -1561,53 +1735,135 @@ impl MusicWorldGame {
         }
     }
 
+    /// Sprite for a menu button of type `ty` at the current animation step (`0x19a22`), or `None`
+    /// when nothing is drawn (step 0 before the entry starts, step 8 at the end of the exit).
+    fn menu_btn_frame(&self, ty: u32, idx: i32) -> Option<u32> {
+        if !(1..=5).contains(&ty) {
+            return None;
+        }
+        let pressed = self.menu_pressed == Some(idx);
+        let frame = match self.anim_step {
+            s @ 1..=4 => s - 1,
+            // Exit: the pressed button uses frames 5..=7 (orange); the others use the
+            // `0x1ce08` step table: full, shrink, dot.
+            s @ 5..=7 if pressed => s,
+            5 => 3,
+            6 => 4,
+            7 => 0,
+            _ => return None,
+        };
+        let slot = (ty - 1) * 8 + frame as u32;
+        self.assets
+            .pxo()
+            .read_ptr(addr::BTN_BG_TABLE + slot * 4)
+            .ok()
+    }
+
+    /// Generic menu button (types 1, 2, 3, 5): frame, then its label at steps 4 and 5, using the
+    /// pressed label variant for the pressed button.
+    fn draw_menu_button(
+        &mut self,
+        r: &mut Renderer,
+        ty: u32,
+        idx: i32,
+        x: i32,
+        y: i32,
+        label: (u32, u32),
+    ) {
+        if let Some(va) = self.menu_btn_frame(ty, idx) {
+            self.draw_vaddr(r, va, x, y);
+        }
+        if matches!(self.anim_step, 4 | 5) {
+            let lbl = if self.menu_pressed == Some(idx) {
+                label.1
+            } else {
+                label.0
+            };
+            self.draw_vaddr(r, lbl, x, y);
+        }
+    }
+
+    /// Bubble button (type 4, `0x19a56`): frame; the icon rides the bubble (+20 at steps 1-2,
+    /// -20 at step 3, centred at 4-5, hidden while shrinking); the label (y + 43) and, for a locked
+    /// button, the padlock at steps 2-5.
+    #[allow(clippy::too_many_arguments)]
+    fn draw_menu_bubble(
+        &mut self,
+        r: &mut Renderer,
+        idx: i32,
+        x: i32,
+        y: i32,
+        icon: u32,
+        label: (u32, u32),
+        locked: bool,
+    ) {
+        let step = self.anim_step;
+        if step == 0 {
+            return;
+        }
+        if let Some(va) = self.menu_btn_frame(BTN_BUBBLE, idx) {
+            self.draw_vaddr(r, va, x, y);
+        }
+        if !locked {
+            let dy = match step {
+                1 | 2 => Some(20),
+                3 => Some(-20),
+                4 | 5 => Some(0),
+                _ => None,
+            };
+            if let Some(dy) = dy {
+                self.draw_vaddr(r, icon, x, y + dy);
+            }
+        }
+        if (2..=5).contains(&step) {
+            let lbl = if self.menu_pressed == Some(idx) {
+                label.1
+            } else {
+                label.0
+            };
+            self.draw_vaddr(r, lbl, x, y + 43);
+            if locked {
+                self.draw_vaddr(r, addr::PADLOCK, x, y);
+            }
+        }
+    }
+
     fn render_menu_bg_and_back(&mut self, r: &mut Renderer) {
         self.render_pink_stage_bg(r);
         self.draw_vaddr(r, addr::MENU_BG, HALF_W, 0);
-        let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
-        self.draw_vaddr(r, addr::BACK_BTN_ANIM[anim_idx], 17, 383);
-        if self.anim_step >= 4 {
-            self.draw_vaddr(r, addr::BACK_ARROW, 17, 383);
-        }
+        self.draw_menu_button(
+            r,
+            BTN_BACK,
+            MENU_BACK,
+            17,
+            383,
+            (addr::BACK_ARROW, addr::BACK_ARROW_PRESSED),
+        );
     }
 
     fn render_main_menu(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         self.draw_vaddr(r, addr::MENU_HEADER_MAIN, 3, 3);
-        let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
-        let pill = addr::MENU_PILL_ANIM[anim_idx];
         for i in 0..6 {
             let cy = 105 + (i as i32) * 40;
-            self.draw_vaddr(r, pill, HALF_W, cy);
-            if self.anim_step >= 4 {
-                self.draw_vaddr(r, addr::MENU_MAIN_LABELS[i], HALF_W, cy);
-            }
+            let label = (addr::MENU_MAIN_LABELS[i], addr::MENU_MAIN_LABELS_PRESSED[i]);
+            self.draw_menu_button(r, BTN_LONG_PILL, i as i32, HALF_W, cy, label);
         }
     }
 
     fn render_story_continue(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         self.draw_vaddr(r, addr::MENU_HEADER_MAIN, 3, 3);
-        let anim_idx = (self.anim_step.saturating_sub(1)).clamp(0, 3) as usize;
-        let pill = addr::MENU_PILL_ANIM[anim_idx];
-        self.draw_vaddr(r, pill, HALF_W, 120);
-        self.draw_vaddr(r, pill, HALF_W, 160);
-        if self.anim_step >= 4 {
-            self.draw_vaddr(r, addr::LABEL_CONTINUE, HALF_W, 120);
-            self.draw_vaddr(r, addr::LABEL_NEW_GAME, HALF_W, 160);
-        }
+        let continue_lbl = (addr::LABEL_CONTINUE, addr::LABEL_CONTINUE_PRESSED);
+        let new_game_lbl = (addr::LABEL_NEW_GAME, addr::LABEL_NEW_GAME_PRESSED);
+        self.draw_menu_button(r, BTN_LONG_PILL, 0, HALF_W, 120, continue_lbl);
+        self.draw_menu_button(r, BTN_LONG_PILL, 1, HALF_W, 160, new_game_lbl);
     }
 
     /// Exact Game Mode (`0x0d`, `0x16ff8`) with authentic FreePlay & Crazy lock padlocks + labels!
     fn render_game_mode(&mut self, r: &mut Renderer) {
         self.render_menu_bg_and_back(r);
         self.draw_vaddr(r, addr::MENU_HEADER_GAMEMODE, 3, 3);
-
-        let icon_y_off = match self.anim_step {
-            0..=2 => 20,
-            3 => -20,
-            _ => 0,
-        };
         let items = [
             (60, 137, addr::ICON_STORY, addr::LABEL_STORY, false),
             (
@@ -1626,16 +1882,9 @@ impl MusicWorldGame {
                 self.save.is_crazy_locked(),
             ),
         ];
-        for (cx, cy, icon, label, locked) in items {
-            self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
-            if locked {
-                self.draw_vaddr(r, addr::PADLOCK, cx, cy);
-            } else {
-                self.draw_vaddr(r, icon, cx, cy + icon_y_off);
-            }
-            if self.anim_step >= 4 {
-                self.draw_vaddr(r, label, cx, cy + 43);
-            }
+        for (i, (cx, cy, icon, label, locked)) in items.into_iter().enumerate() {
+            let labels = (label, addr::MODE_LABELS_PRESSED[i]);
+            self.draw_menu_bubble(r, i as i32, cx, cy, icon, labels, locked);
         }
     }
 
@@ -1650,26 +1899,15 @@ impl MusicWorldGame {
         };
         self.draw_vaddr(r, header, 3, 3);
 
-        let icon_y_off = match self.anim_step {
-            0..=2 => 20,
-            3 => -20,
-            _ => 0,
-        };
         let items = [
-            (60, 140, addr::ICON_EASY, addr::LABEL_EASY, 0usize),
-            (180, 140, addr::ICON_NORMAL, addr::LABEL_NORMAL, 1usize),
-            (120, 260, addr::ICON_HARD, addr::LABEL_HARD, 2usize),
+            (60, 140, addr::ICON_EASY, addr::LABEL_EASY),
+            (180, 140, addr::ICON_NORMAL, addr::LABEL_NORMAL),
+            (120, 260, addr::ICON_HARD, addr::LABEL_HARD),
         ];
-        for (cx, cy, icon, label, d) in items {
-            self.draw_vaddr(r, addr::CIRCLE_BTN, cx, cy);
-            if self.save.is_diff_locked(self.play_mode, d) {
-                self.draw_vaddr(r, addr::PADLOCK, cx, cy);
-            } else {
-                self.draw_vaddr(r, icon, cx, cy + icon_y_off);
-            }
-            if self.anim_step >= 4 {
-                self.draw_vaddr(r, label, cx, cy + 43);
-            }
+        for (d, (cx, cy, icon, label)) in items.into_iter().enumerate() {
+            let locked = self.save.is_diff_locked(self.play_mode, d);
+            let labels = (label, addr::DIFF_LABELS_PRESSED[d]);
+            self.draw_menu_bubble(r, d as i32, cx, cy, icon, labels, locked);
         }
     }
 
@@ -1991,92 +2229,182 @@ impl MusicWorldGame {
     }
 
     /// Exact Intro Orchestra + 9-Panel Comic (`0x12aea`).
+    fn spr_h(&mut self, va: u32) -> i32 {
+        self.assets.sprite(va).map(|s| s.height as i32).unwrap_or(0)
+    }
+
+    /// `0x19fc`: fill the rectangle `(x1, y1)..=(x2, y2)`.
+    fn fill_rect_incl(r: &mut Renderer, x1: i32, y1: i32, x2: i32, y2: i32, c: u16) {
+        r.fill_rect(x1, y1, x2 - x1 + 1, y2 - y1 + 1, c);
+    }
+
+    /// Story intro (`0x12aea`), drawn per phase (`phase = frame / 3`):
+    /// - 0..=3: fade in from black (grey `39 * phase`).
+    /// - 4..=64 (`p = phase - 4`): the stage drops in over 6 phases (bouncing at `p == 7`), the
+    ///   conductor raises the baton (`p` 11..=15), the orchestra plays (`p` 21..=51); from `p` 41 the
+    ///   sky turns purple with lightning and Prince Shutter's face fades in (`p` 46..=49); from
+    ///   `p` 52 his beam strikes the conductor, an electric burst hides it, and the band is shocked.
+    /// - 65..=89: comic page 1, one panel per 4 phases after a blank beat; 90..: page 2.
     fn render_intro_cutscene(&mut self, r: &mut Renderer) {
-        let phase = self.state_frame / 3;
-        if phase < 65 {
-            r.clear_rgb(0, 0, 24);
-            let y_off = if self.state_frame < 30 { -400 } else { 0 };
-            let grass = r.pack_rgb(221, 238, 51);
-            let floor = r.pack_rgb(156, 156, 156);
-            r.fill_rect(0, y_off + 229, SCREEN_WIDTH as i32, 71, grass);
-            r.fill_rect(0, y_off + 331, SCREEN_WIDTH as i32, 70, floor);
-            self.draw_vaddr(r, addr::CUTSCENE_SKY, HALF_W, y_off);
-            if ((self.state_frame / 4) & 1) == 1 {
-                self.draw_vaddr(r, addr::CUTSCENE_SPARKLES, HALF_W, y_off);
-            }
-            self.draw_vaddr_flip(r, addr::CUTSCENE_FLOOR_HALF, HALF_W, y_off + 120, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_FLOOR_HALF, HALF_W - 1, y_off + 120, 1);
-            self.draw_vaddr(r, addr::CUTSCENE_ORCH_1, 83, y_off + 194);
-            let orch_top = if ((self.state_frame / 4) & 1) == 0 {
-                addr::CUTSCENE_ORCH_TOP_1
-            } else {
-                addr::CUTSCENE_ORCH_2
-            };
-            self.draw_vaddr(r, orch_top, 83, y_off + 194);
-            // Full 13-musician animated Tuney orchestra (`0x12aea`)
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_CELLO, 95, y_off + 229, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_HORN, 51, y_off + 247, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_VIOLIN, 24, y_off + 253, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_VIOLIN, 0, y_off + 267, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 69, y_off + 272, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 42, y_off + 278, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 18, y_off + 292, 0);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_HORN, 189, y_off + 247, 1);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_VIOLIN, 216, y_off + 253, 1);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_VIOLIN, 240, y_off + 267, 1);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 171, y_off + 272, 1);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 198, y_off + 278, 1);
-            self.draw_vaddr_flip(r, addr::CUTSCENE_BAND_FLUTE, 222, y_off + 292, 1);
-            let cond = if (35..45).contains(&phase) {
-                addr::CUTSCENE_CONDUCTOR_ALT
-            } else {
-                addr::CUTSCENE_CONDUCTOR
-            };
-            self.draw_vaddr(r, cond, HALF_W, y_off + 356);
-            if phase >= 45 {
-                let c_beam = r.pack_rgb(0, 255, 204);
-                let c_core = r.pack_rgb(146, 240, 255);
-                r.fill_rect(HALF_W - 6, 0, 12, 316, c_beam);
-                r.fill_rect(HALF_W - 2, 0, 4, 316, c_core);
-                let elec = addr::ELECTROCUTE_DEATH[(self.state_frame as usize) & 1];
-                self.draw_vaddr(r, elec, HALF_W, 316);
-            }
-        } else if phase < 90 {
-            // Comic Page 1: panels 0..=3 (`0x13000`: 1 panel per 4 phases -> 3 panels at phase 80)
-            r.clear_rgb(0, 0, 0);
-            let shown = ((phase - 65) / 4).clamp(1, 4) as usize;
-            let panels = self.assets.intro_comic.clone();
-            for i in 0..shown.min(panels.len()) {
-                let (px, py) = INTRO_COMIC_POS[i];
-                self.draw_vaddr(r, panels[i], px, py);
-            }
+        let frame = self.state_frame;
+        let phase = frame / 3;
+        if phase < 4 {
+            let g = (39 * phase) as u8;
+            r.clear_rgb(g, g, g);
+        } else if phase < 65 {
+            self.render_intro_stage(r, phase - 4);
         } else {
-            // Comic Page 2: panels 4..=8 (`0x13096`)
             r.clear_rgb(0, 0, 0);
-            let sub = phase - 90;
-            let shown = ((sub / 4) + 1).clamp(1, 5) as usize;
             let panels = self.assets.intro_comic.clone();
-            for k in 0..shown {
-                let idx = 4 + k;
-                if idx >= panels.len() {
-                    break;
+            let draw = |g: &mut Self, r: &mut Renderer, i: usize, x: i32, y: i32| {
+                if let Some(&va) = panels.get(i) {
+                    g.draw_vaddr(r, va, x, y);
                 }
-                let (px, mut py) = INTRO_COMIC_POS[idx];
+            };
+            if phase < 90 {
+                // Page 1 (`0x13026`): panels 0..min(4, q).
+                let q = (phase - 65) / 4;
+                for (i, &(x, y)) in INTRO_COMIC_POS
+                    .iter()
+                    .enumerate()
+                    .take(q.clamp(0, 4) as usize)
+                {
+                    draw(self, r, i, x, y);
+                }
+            } else {
+                // Page 2 (`0x13096`): panels 4..min(7, q + 4), then 7 and 8 slide in together.
+                let sub = phase - 90;
+                let end = (sub / 4 + 4).min(7) as usize;
+                for (i, &(x, y)) in INTRO_COMIC_POS.iter().enumerate().take(end).skip(4) {
+                    draw(self, r, i, x, y);
+                }
                 if sub >= 16 {
-                    let shift = ((sub - 16) * 3).min(15);
-                    if idx == 7 {
-                        py += shift;
-                    } else if idx == 8 {
-                        py -= shift;
-                    }
+                    let d = (3 * (sub - 16)).min(15);
+                    draw(self, r, 7, 4, 177 + d);
+                    draw(self, r, 8, 27, 340 - d);
                 }
-                self.draw_vaddr(r, panels[idx], px, py);
             }
         }
-        // Exact `0x18ae6`: START pill spawns at `phase >= 112` (`0x70`) and waits for tap
-        if phase >= 112 {
-            self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 382);
-            self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 382);
+        // `skip` (`0x16436`), replaced by `START` at phase 112 (`0x18ae6`): label-only buttons.
+        let (label, y) = if phase >= 112 {
+            (
+                (addr::START_PILL_LABEL, addr::START_LABEL_PRESSED),
+                START_BTN_Y,
+            )
+        } else {
+            ((addr::SKIP_LABEL, addr::SKIP_LABEL_PRESSED), INTRO_BTN_Y)
+        };
+        self.draw_menu_button(r, BTN_LABEL_ONLY, 0, HALF_W, y, label);
+    }
+
+    fn render_intro_stage(&mut self, r: &mut Renderer, p: i32) {
+        let t = self.assets.intro_scene.clone();
+        if t.len() < 18 {
+            return;
+        }
+        let blend = |a: i32| BlendMode::from_u32(a.max(0) as u32);
+        let y0 = if p < 6 { p * 400 / 6 - 400 } else { 0 };
+        self.draw_vaddr(r, t[0], HALF_W, y0);
+        if p & 1 == 1 {
+            self.draw_vaddr(r, t[1], HALF_W, y0);
+        }
+        if p & 3 == 0 {
+            self.draw_vaddr(r, t[2], HALF_W, y0);
+        }
+        let h0 = self.spr_h(t[0]);
+        let c = r.pack_rgb(221, 238, 51);
+        Self::fill_rect_incl(r, 0, y0 + h0, 239, y0 + h0 + 70, c);
+        if p > 40 {
+            // Purple sky (`0x12b9c`): clouds + a 187-line gradient, mirrored, fading in.
+            let a = blend(44 - p);
+            let h13 = self.spr_h(t[13]);
+            self.draw_vaddr_ex(r, t[13], HALF_W, y0, 0, a);
+            self.draw_vaddr_ex(r, t[13], HALF_W - 1, y0, 1, a);
+            for i in 0..187 {
+                self.draw_vaddr_ex(r, t[17], HALF_W, y0 + h13 + i, 0, a);
+                self.draw_vaddr_ex(r, t[17], HALF_W - 1, y0 + h13 + i, 1, a);
+            }
+            if p % 3 == 1 {
+                self.draw_vaddr_ex(r, t[14], HALF_W, y0, 0, a);
+                self.draw_vaddr_ex(r, t[14], HALF_W - 1, y0, 1, a);
+            }
+        }
+        if p > 45 {
+            let y = (5 * (p - 20)).min(20) + y0 + 80;
+            self.draw_vaddr_ex(r, t[15], HALF_W, y, 0, blend(49 - p));
+        }
+        // Stage, fountain and orchestra (`0x12cde`).
+        let sy = y0 + if p == 7 { 100 } else { 120 };
+        self.draw_vaddr_flip(r, t[3], HALF_W, sy, 0);
+        self.draw_vaddr_flip(r, t[3], HALF_W - 1, sy, 1);
+        self.draw_vaddr(r, t[4], HALF_W - 37, sy + 74);
+        if p % 3 < 2 {
+            self.draw_vaddr(r, t[5 + (p % 3) as usize], HALF_W - 37, sy + 74);
+        }
+        let bf = if (21..=51).contains(&p) {
+            (p % 4) as usize
+        } else if p > 51 {
+            8
+        } else {
+            0
+        };
+        // (dx, dy, instrument type, flip)
+        const BAND: [(i32, i32, usize, u32); 14] = [
+            (-25, 109, 4, 0),
+            (-69, 127, 3, 0),
+            (-96, 133, 1, 0),
+            (-120, 147, 1, 0),
+            (-51, 152, 2, 0),
+            (-78, 158, 2, 0),
+            (-102, 172, 2, 0),
+            (69, 127, 3, 1),
+            (96, 133, 1, 1),
+            (120, 147, 1, 1),
+            (51, 152, 2, 1),
+            (78, 158, 2, 1),
+            (102, 172, 2, 1),
+            (0, 0, 0, 0),
+        ];
+        for &(dx, dy, ty, flip) in BAND.iter().take(13) {
+            let tbl = self.assets.intro_band[ty - 1].clone();
+            let (x, y) = (HALF_W + dx, sy + dy);
+            let under = match bf {
+                8 => tbl.first().copied(),
+                4..=7 => tbl.get(bf - 4).copied(),
+                _ => None,
+            };
+            if let Some(va) = under {
+                self.draw_vaddr_flip(r, va, x, y, flip);
+            }
+            if let Some(&va) = tbl.get(bf) {
+                self.draw_vaddr_flip(r, va, x, y, flip);
+            }
+        }
+        let fy = sy + self.spr_h(t[3]);
+        let grey = r.pack_rgb(156, 156, 156);
+        Self::fill_rect_incl(r, 0, fy, 239, 400, grey);
+        // Conductor (`0x12eaa`).
+        let cy = fy + 25;
+        let cond = if (11..=15).contains(&p) {
+            t[9]
+        } else if (21..=51).contains(&p) {
+            t[9 + (p % 4) as usize]
+        } else {
+            t[12]
+        };
+        self.draw_vaddr(r, cond, HALF_W, cy);
+        if p > 51 {
+            // The beam (`0x12f5e`): three nested columns, then the burst and the skull.
+            for (w, rgb) in [(5, (0, 170, 204)), (4, (0, 255, 204)), (3, (146, 240, 255))] {
+                let c = r.pack_rgb(rgb.0, rgb.1, rgb.2);
+                Self::fill_rect_incl(r, HALF_W - w, 126, HALF_W + w, 324, c);
+            }
+            let k = (p % 2) as usize;
+            if let Some(&va) = self.assets.electric_burst.get(3 + k) {
+                self.draw_vaddr(r, va, HALF_W, cy - 20);
+            }
+            let skull = addr::ELECTROCUTE_DEATH[k];
+            self.draw_vaddr(r, skull, HALF_W, cy - 20);
         }
     }
 
@@ -2085,7 +2413,7 @@ impl MusicWorldGame {
         r.clear_rgb(0, 0, 0);
         if self.state_frame < 5 {
             // Exact 5-frame Boss Warning Rotating Siren at (120, 200) + WARNING at (120, 116)
-            let s_idx = ((self.state_frame + 1) as usize) % 2;
+            let s_idx = (self.state_frame as usize) % 2;
             self.draw_vaddr(r, addr::BOSS_SIREN_FRAMES[s_idx], HALF_W, HALF_H);
             self.draw_vaddr(r, addr::BOSS_WARNING_TEXT, HALF_W, 116);
         } else {
@@ -2099,15 +2427,59 @@ impl MusicWorldGame {
                 let idx = start + k;
                 if let Some(&va) = panels.get(idx) {
                     let (px, py) = BOSS_COMIC_POS[idx];
-                    self.draw_vaddr(r, va, px, py);
+                    if world == 1 && k >= 2 {
+                        // Kongga's last two panels are full-width mirrored pairs (`0x0fec4`).
+                        self.draw_vaddr_flip(r, va, HALF_W, py, 0);
+                        self.draw_vaddr_flip(r, va, HALF_W - 1, py, 1);
+                    } else {
+                        self.draw_vaddr(r, va, px, py);
+                    }
                 }
             }
-            if ((self.state_frame - 5) / 7) as usize > count {
-                self.draw_vaddr(r, addr::START_PILL_BG, HALF_W, 368);
-                self.draw_vaddr(r, addr::START_PILL_LABEL, HALF_W, 368);
-            } else {
-                self.draw_vaddr(r, addr::SKIP_LABEL, HALF_W, 383);
+            // The world's weakness demo, recorded from the original (`0x100b2`).
+            if let Some(draws) = BOSS_DEMOS[world].draws(self.state_frame) {
+                for dd in draws {
+                    let (x, y) = (dd.x as i32, dd.y as i32);
+                    if dd.spr == 0 {
+                        // The "weakness" label (`[0x013A844C + 0x44]`).
+                        if let Some(&label) = panels.get(17) {
+                            self.draw_vaddr(r, label, x, y);
+                        }
+                        continue;
+                    }
+                    match dd.mode {
+                        0 => self.draw_vaddr(r, dd.spr, x, y),
+                        1 => self.draw_vaddr_flip(r, dd.spr, x, y, 1),
+                        m => {
+                            let m = (m - 2) as u32;
+                            self.draw_vaddr_ex(r, dd.spr, x, y, m & 1, BlendMode::from_u32(m >> 1));
+                        }
+                    }
+                }
             }
+        }
+        // `skip` (`0x16436`), replaced by a label-only `START` (`0x18d16`) once the demo is up.
+        let (label, y) = if self.cutscene_start_shown() {
+            (
+                (addr::START_PILL_LABEL, addr::START_LABEL_PRESSED),
+                START_BTN_Y,
+            )
+        } else {
+            ((addr::SKIP_LABEL, addr::SKIP_LABEL_PRESSED), INTRO_BTN_Y)
+        };
+        self.draw_menu_button(r, BTN_LABEL_ONLY, 0, HALF_W, y, label);
+    }
+
+    /// Whether the intro or boss comic has swapped its `skip` button for `START`.
+    fn cutscene_start_shown(&self) -> bool {
+        match self.state {
+            GameState::IntroCutscene => self.state_frame / 3 >= 112,
+            GameState::BossIntro => {
+                let world = self.songs[self.selected_song].world.min(3);
+                self.state_frame >= 5
+                    && (self.state_frame - 5) / 7 > BOSS_COMIC_COUNTS[world] as i32
+            }
+            _ => false,
         }
     }
 
@@ -2906,18 +3278,20 @@ impl MusicWorldGame {
         if let Some(sess) = &self.session {
             sess.render(r, &mut self.assets);
             if sess.paused {
-                // Exact Pause Overlay (`0x0b`, `0x17a48`: PAUSE header at y=153 + 4 Com2uS sprite buttons)
-                self.draw_vaddr(r, addr::PAUSE_HEADER, HALF_W, 153);
+                // Exact Pause Overlay (`0x0b`, `0x17a48`): 4 long-pill menu buttons; the PAUSE
+                // header is drawn only while they are idle at full size (`0xa554`: step 4).
+                if self.anim_step == 4 {
+                    self.draw_vaddr(r, addr::PAUSE_HEADER, HALF_W, 153);
+                }
                 let labels = [
-                    addr::LABEL_RESTART,
-                    addr::MENU_MAIN_LABELS[2],
-                    addr::MENU_MAIN_LABELS[3],
-                    addr::LABEL_MAIN_MENU,
+                    (addr::LABEL_RESTART, addr::LABEL_RESTART_PRESSED),
+                    (addr::MENU_MAIN_LABELS[2], addr::MENU_MAIN_LABELS_PRESSED[2]),
+                    (addr::MENU_MAIN_LABELS[3], addr::MENU_MAIN_LABELS_PRESSED[3]),
+                    (addr::LABEL_MAIN_MENU, addr::LABEL_MAIN_MENU_PRESSED),
                 ];
-                for (i, &lbl_va) in labels.iter().enumerate() {
+                for (i, lbl) in labels.into_iter().enumerate() {
                     let cy = 170 + (i as i32) * 40;
-                    self.draw_vaddr(r, addr::MENU_PILL_ANIM[3], HALF_W, cy);
-                    self.draw_vaddr(r, lbl_va, HALF_W, cy);
+                    self.draw_menu_button(r, BTN_LONG_PILL, i as i32, HALF_W, cy, lbl);
                 }
             }
         }
@@ -2986,8 +3360,12 @@ impl MusicWorldGame {
         // Stage Clear (`0xed32`):
         // - Boss stages (`2, 5, 8, 9`): animated Hyperspace Tunnel + sinking defeated Boss +
         //   sliding HP/Score HUD + 7 looping explosions + billowing bottom smoke (`frames 0..21`),
-        //   then springy Result Card zoom-in (`frames 22..29`), then full Result Card!
-        // - Non-boss stages: Unlocked Level BG + 24-frame happy celebration, then Result Card!
+        //   then the Result Card zooms in (`frames 22..29`).
+        // - Normal stages (`0x0f23a`): the puzzle finishes and a row of sparkling Tuneys rises
+        //   (`frames 0..19`), then the finished picture with the Result Card zooming in (`0xaf52`).
+        // - DJ mode (`0x0ed3e`): the DJ stage with the Result Card zooming in straight away.
+        // The card zooms with the menu button step (`[0x0170647c + 0x28]`) and, after a button is
+        // tapped, slides up 80 px a step (`(step - 4) * 400 / 5`) while the buttons shrink.
         if let Some(defeat) = self.boss_defeat.clone() {
             defeat
                 .boss
@@ -3027,44 +3405,70 @@ impl MusicWorldGame {
                 }
                 return;
             }
-            // Exact `0x0edde..0x0ee46`: springy Result Card zoom-in (`step = 0..3 -> 1/3, 2/3, 3/3, 4/3`)
-            if self.anim_step < 4 {
-                let step = self.anim_step.clamp(0, 3);
-                let w = (234 * (step + 1)) / 3;
-                let h = (230 * (step + 1)) / 3;
-                let cx = HALF_W - w / 2 - 1;
-                let cy = HALF_H - h / 2 - 1;
-                self.draw_gloss_card(r, cx, cy, w, h);
-                // Exact growing bottom pill buttons (`0x0f684`, style 2 -> `btn_bg_40[16..20]`)
-                let pill_idx = (step.saturating_sub(1)).clamp(0, 3) as usize;
-                let pill_va = self
-                    .assets
-                    .btn_bg_40
-                    .get(16 + pill_idx)
-                    .copied()
-                    .unwrap_or(addr::START_PILL_BG);
-                self.draw_vaddr(r, pill_va, 43, 382);
-                self.draw_vaddr(r, pill_va, 197, 382);
-                return;
+        } else if self.play_mode == PlayMode::DjMode {
+            if let Some(sess) = &self.session {
+                sess.render_dj_background(r, &mut self.assets);
             }
+        } else if self.state_frame < 20 {
+            if let Some(sess) = &self.session {
+                sess.render_stage_clear(r, &mut self.assets, self.state_frame);
+            }
+            return;
         } else {
+            // Exact `0x0f392`: the finished puzzle picture (`LEVEL_BG[song - song / 3]`).
             let song_idx = self.selected_song.min(9);
-            let bg_va = if song_idx == 9 {
-                self.assets.tunnel_bgs.first().copied().unwrap_or(0)
-            } else {
-                let bg_idx = (song_idx - song_idx / 3 - usize::from(song_idx % 3 == 2)) % 6;
-                self.assets.level_bgs.get(bg_idx).copied().unwrap_or(0)
-            };
+            let bg_idx = (song_idx - song_idx / 3) % self.assets.level_bgs.len().max(1);
+            let bg_va = self.assets.level_bgs.get(bg_idx).copied().unwrap_or(0);
             self.draw_vaddr(r, bg_va, 0, 0);
-            let pulse = ((self.state_frame / 4) as usize) & 1;
-
-            if self.state_frame < 24 {
-                self.draw_vaddr(r, addr::RESULT_HAPPY_TUNEY[pulse], HALF_W, 240);
-                return;
-            }
         }
 
-        let sub = self.state_frame - 24;
+        // Result buttons (type 2 pills at `(43, 382)` / `(197, 382)`, `0x0f684`), drawn by the
+        // menu button routine once set up (`0x19a22`).
+        let (left_lbl, right_lbl) = if self.play_mode == PlayMode::Story {
+            (
+                (addr::UI_TEXT_EXIT, addr::UI_TEXT_EXIT_PRESSED),
+                (addr::UI_TEXT_NEXT, addr::UI_TEXT_NEXT_PRESSED),
+            )
+        } else {
+            (
+                (addr::UI_TEXT_RETRY, addr::UI_TEXT_RETRY_PRESSED),
+                (addr::UI_TEXT_EXIT, addr::UI_TEXT_EXIT_PRESSED),
+            )
+        };
+        let buttons = self.state_frame >= self.result_buttons_from();
+
+        let step = self.anim_step;
+        if step < 4 {
+            // Exact `0x0ede4` / `0xaf7e` zoom: `234 x 230` scaled by `(step + 1) / 3`.
+            let w = (234 * (step + 1)) / 3;
+            let h = (230 * (step + 1)) / 3;
+            self.draw_gloss_card(r, HALF_W - w / 2 - 1, HALF_H - h / 2 - 1, w, h);
+            if buttons {
+                self.draw_menu_button(r, BTN_MEDIUM_PILL, 0, 43, 382, left_lbl);
+                self.draw_menu_button(r, BTN_MEDIUM_PILL, 1, 197, 382, right_lbl);
+            }
+            return;
+        }
+        if step > 4 {
+            // Exit: only the card, sliding up (`0x0ee46` returns before the contents).
+            self.draw_gloss_card(r, 2, 84 - (step - 4) * 80, 234, 230);
+            if buttons {
+                self.draw_menu_button(r, BTN_MEDIUM_PILL, 0, 43, 382, left_lbl);
+                self.draw_menu_button(r, BTN_MEDIUM_PILL, 1, 197, 382, right_lbl);
+            }
+            return;
+        }
+
+        let sub = self.state_frame - self.result_card_start();
+        if buttons {
+            self.draw_menu_button(r, BTN_MEDIUM_PILL, 0, 43, 382, left_lbl);
+            self.draw_menu_button(r, BTN_MEDIUM_PILL, 1, 197, 382, right_lbl);
+        }
+        if sub <= 0 {
+            // `0x0eee2`: the card's contents start one frame into its timeline.
+            self.draw_gloss_card(r, 2, 84, 234, 230);
+            return;
+        }
         let bounce_y = match sub {
             17 => 5,
             18 => -10,
@@ -3126,18 +3530,13 @@ impl MusicWorldGame {
                     r.draw_image_ex(spr, 151, box_y + 155, 0, blend, true);
                 }
             }
-            // Bottom buttons (`0x0f64e`):
-            // - Story Mode: left = EXIT `(43,382)`, right = NEXT `(197,382)`
-            // - FreePlay / DJ / Crazy: left = ReTRY `(43,382)`, right = EXIT `(197,382)`
-            let (left_lbl, right_lbl) = if self.play_mode == PlayMode::Story {
-                (addr::UI_TEXT_EXIT, addr::UI_TEXT_NEXT)
-            } else {
-                (addr::UI_TEXT_RETRY, addr::UI_TEXT_EXIT)
-            };
-            self.draw_vaddr(r, addr::START_PILL_BG, 43, 382);
-            self.draw_vaddr(r, left_lbl, 43, 382);
-            self.draw_vaddr(r, addr::START_PILL_BG, 197, 382);
-            self.draw_vaddr(r, right_lbl, 197, 382);
+            // DJ mode never sets up menu buttons (`0x192a6` skips `0x0f64e`): plain pills.
+            if !buttons {
+                self.draw_vaddr(r, addr::START_PILL_BG, 43, 382);
+                self.draw_vaddr(r, left_lbl.0, 43, 382);
+                self.draw_vaddr(r, addr::START_PILL_BG, 197, 382);
+                self.draw_vaddr(r, right_lbl.0, 197, 382);
+            }
         }
     }
 }

@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod audio;
 pub mod boss;
+pub mod boss_demo;
 pub mod game;
 pub mod gameplay;
 pub mod renderer;
