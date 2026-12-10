@@ -12,6 +12,22 @@ use mw_pxo::songs::{load_chart_with_sync_idx, load_song_table, Difficulty};
 use mw_pxo::PxoFile;
 use std::path::{Path, PathBuf};
 
+/// Tap a menu button the way the real game takes it (`0x19da6`): wait for the entry animation to
+/// reach idle, tap, then run the exit animation (steps 5..=8) until the screen changes.
+fn menu_tap(game: &mut MusicWorldGame, x: i32, y: i32) {
+    for _ in 0..8 {
+        game.step_logic_tick();
+    }
+    let before = game.state;
+    game.on_touch(TouchAction::Up, x, y);
+    for _ in 0..12 {
+        if game.state != before {
+            break;
+        }
+        game.step_logic_tick();
+    }
+}
+
 fn find_local_pxo() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("MW_TEST_PXO") {
         let path = PathBuf::from(p);
@@ -990,7 +1006,7 @@ fn verify_story_mode_world_clear_and_unlocks() {
     save_ppm("02_story_result_s0", &renderer.fb);
 
     // Tap NEXT (197, 382) -> WorldMap hub runs 45-frame stage transition scroll (`0x119b8`)
-    game.on_touch(TouchAction::Up, 197, 382);
+    menu_tap(&mut game, 197, 382);
     assert_eq!(game.state, GameState::WorldMap);
     assert_eq!(game.selected_song, 1);
     for _ in 0..20 {
@@ -1010,17 +1026,17 @@ fn verify_story_mode_world_clear_and_unlocks() {
 
     // 3. Clear Stage 1 -> NEXT -> Boss 1 Warning Siren + Comic (`song=2`) -> Tap -> Stage 2 (Boss 1)
     clear_current_stage(&mut game);
-    game.on_touch(TouchAction::Up, 197, 382);
+    menu_tap(&mut game, 197, 382);
     assert_eq!(game.state, GameState::BossIntro);
     assert_eq!(game.selected_song, 2);
-    game.on_touch(TouchAction::Up, 120, 368);
+    menu_tap(&mut game, 120, 383); // `skip` (label-only button)
     assert_eq!(game.state, GameState::Gameplay);
     assert_eq!(game.selected_song, 2);
 
     // 4. Clear World 1 Boss (song 2) -> NEXT -> World Map World-Clear Animation (`song=3`)!
     clear_current_stage(&mut game);
     let _ = game.drain_audio_commands();
-    game.on_touch(TouchAction::Up, 197, 382);
+    menu_tap(&mut game, 197, 382);
     assert_eq!(game.state, GameState::WorldMap);
     assert_eq!(game.selected_song, 3);
     assert_eq!(game.save.story_continue_stage, 3);
@@ -1057,7 +1073,7 @@ fn verify_story_mode_world_clear_and_unlocks() {
 
     // Verify StoryContinue restores settled World Map with World 0 bright & unlocked!
     game.enter_state(GameState::StoryContinue);
-    game.on_touch(TouchAction::Up, 120, 120); // Continue
+    menu_tap(&mut game, 120, 120); // Continue
     assert_eq!(game.state, GameState::WorldMap);
     assert_eq!(game.selected_song, 3);
     game.render(&mut renderer);
@@ -1066,7 +1082,7 @@ fn verify_story_mode_world_clear_and_unlocks() {
     // 5. Clear World 2 Boss (song 5) -> NEXT -> World 2 Cleared (Worlds 0 & 1 bright, Tuney on W2)
     game.start_song(PlayMode::Story, 5, Difficulty::Easy);
     clear_current_stage(&mut game);
-    game.on_touch(TouchAction::Up, 197, 382);
+    menu_tap(&mut game, 197, 382);
     assert_eq!(game.state, GameState::WorldMap);
     assert_eq!(game.selected_song, 6);
     for f in 1..=22 {
@@ -1085,7 +1101,7 @@ fn verify_story_mode_world_clear_and_unlocks() {
     // 6. Clear World 3 Boss (song 8) -> NEXT -> World 3 Cleared (Worlds 0..2 bright, Tuney on W3 Dark Moon)
     game.start_song(PlayMode::Story, 8, Difficulty::Easy);
     clear_current_stage(&mut game);
-    game.on_touch(TouchAction::Up, 197, 382);
+    menu_tap(&mut game, 197, 382);
     assert_eq!(game.state, GameState::WorldMap);
     assert_eq!(game.selected_song, 9);
     for f in 1..=22 {
@@ -1109,7 +1125,7 @@ fn verify_story_mode_world_clear_and_unlocks() {
     // 7. Clear World 4 Boss (Prince Shutter, song 9) -> NEXT -> Final World Restored (`song=10`)!
     game.start_song(PlayMode::Story, 9, Difficulty::Easy);
     clear_current_stage(&mut game);
-    game.on_touch(TouchAction::Up, 197, 382);
+    menu_tap(&mut game, 197, 382);
     assert_eq!(game.state, GameState::WorldMap);
     assert_eq!(game.selected_song, 10);
     for f in 1..=16 {
@@ -1137,7 +1153,7 @@ fn verify_story_mode_world_clear_and_unlocks() {
     // 8. Verify Story Mode Result screen left button (`EXIT`) goes to MainMenu (`0x197e4`)
     game.start_song(PlayMode::Story, 0, Difficulty::Easy);
     clear_current_stage(&mut game);
-    game.on_touch(TouchAction::Up, 43, 382);
+    menu_tap(&mut game, 43, 382);
     assert_eq!(
         game.state,
         GameState::MainMenu,
@@ -1252,4 +1268,71 @@ fn verify_all_four_boss_defeat_animations() {
             "{slug}: frame 40 must show settled Result Card with stats & Rank stamp"
         );
     }
+}
+
+/// Prince Shutter's laser (`0x0e900`): the hold only needs the touch point within 72 px of the
+/// beam (`0x0e42a`), so a finger that lands beside the beam and slides onto it survives, while
+/// letting go fails once `age >= 2 * dur / 3`.
+#[test]
+fn verify_shutter_laser_hold_follows_touch_point() {
+    let Some(pxo_path) = find_local_pxo() else {
+        return;
+    };
+    let pxo = PxoFile::open(&pxo_path).expect("open local PXO");
+    let songs = load_song_table(&pxo).expect("load song table");
+    let run = |slide_on: bool| -> (i32, i32) {
+        let chart = load_chart_with_sync_idx(&pxo, songs[9], Difficulty::Hard, 2).expect("song 9");
+        let (mut s, _) = GameplaySession::new(PlayMode::Story, chart);
+        let mut cmds = Vec::new();
+        let mut min_hp = s.max_hp;
+        let (mut down, mut ticks_on_laser, mut lasers) = (false, 0, 0);
+        for _ in 0..3000 {
+            if s.finished {
+                break;
+            }
+            let laser = (0..s.slots.len()).find(|&i| s.slots[i].obj_type == 12);
+            if let Some(i) = laser {
+                if ticks_on_laser == 0 {
+                    lasers += 1;
+                }
+                let (bx, by) = (
+                    s.slots[i].shutter_beam_x() as i32,
+                    s.slots[i].shutter_beam_y() as i32,
+                );
+                let off = if ticks_on_laser < 5 { 110 } else { 0 };
+                if slide_on {
+                    if down {
+                        s.on_pointer_move(bx + off, by);
+                    } else {
+                        s.on_pointer_down(bx + off, by);
+                        down = true;
+                    }
+                }
+                ticks_on_laser += 1;
+            } else if down {
+                s.on_pointer_up();
+                down = false;
+                ticks_on_laser = 0;
+            } else {
+                ticks_on_laser = 0;
+            }
+            let before = s.target_hp;
+            s.step_logic_tick(None, &mut cmds);
+            cmds.clear();
+            if laser.is_some() {
+                min_hp = min_hp.min(s.target_hp - (before - s.max_hp).max(0));
+            }
+            s.target_hp = s.max_hp; // keep the run alive; only the laser's damage is measured
+            s.display_hp = s.max_hp;
+        }
+        (lasers, min_hp)
+    };
+    let (lasers, hp_held) = run(true);
+    assert!(lasers >= 1, "Hard must fire the laser attack");
+    assert_eq!(
+        hp_held, 400,
+        "sliding onto the beam and tracking it takes no damage"
+    );
+    let (_, hp_missed) = run(false);
+    assert_eq!(hp_missed, 0, "not holding the beam is the 400 HP knockout");
 }

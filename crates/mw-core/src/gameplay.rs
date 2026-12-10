@@ -1310,16 +1310,20 @@ impl GameplaySession {
                     }
                 }
                 12 => {
-                    // Shutter laser hold (`dur = 30` on `pat == 2`)
-                    self.slots[idx].age += 1;
+                    // Shutter laser hold (`dur = 30` on `pat == 2`, `0x0e900..0x0e984`).
+                    // The original only asks whether the current touch point is within 72 px of
+                    // the beam (`0x0e42a`): it doesn't matter where the finger first landed, so
+                    // sliding onto the beam counts. Survival is checked before the age increment.
                     let age = self.slots[idx].age;
                     let dur = self.slots[idx].duration;
                     let bx = self.slots[idx].shutter_beam_x();
                     let by = self.slots[idx].shutter_beam_y();
-                    let holding = self.active_hold_slot == Some(idx)
-                        && self.touch_down
+                    let holding = self.touch_down
                         && euclid_dist(bx as i32, by as i32, self.touch_x, self.touch_y) <= 72;
-                    if !holding && age > (2 * dur) / 3 {
+                    if age <= dur {
+                        self.slots[idx].age += 1;
+                    }
+                    if age <= dur && !holding && age >= (2 * dur) / 3 {
                         // Released too early / missed beam -> -400 HP instant KO!
                         self.despawn_slot(idx);
                         self.apply_hp_damage(400, true);
@@ -1331,7 +1335,7 @@ impl GameplaySession {
                             &mut ba,
                         );
                         self.apply_boss_actions(ba, None);
-                    } else if age >= dur {
+                    } else if age > dur {
                         // Survived laser hold!
                         self.despawn_slot(idx);
                         let mut ba = BossActions::default();
@@ -1785,9 +1789,84 @@ impl GameplaySession {
         }
     }
 
+    /// DJ-mode stage background alone (`0x0ebea`), used behind the DJ result card (`0x0ed3e`).
+    pub fn render_dj_background(&self, r: &mut Renderer, assets: &mut AssetBank) {
+        if self.mode == PlayMode::DjMode {
+            self.render_background(r, assets);
+        }
+    }
+
+    /// Non-boss stage clear, frames 0..19 (`0x0f23a..0x0f390`, run from the result frame): the
+    /// tiles revealed during the previous frame start falling, then every falling piece
+    /// advances (`0x07f4a`). Three tiles a frame, bottom rows first (`3 * (20 - f)..3 * (21 - f)`).
+    pub fn stage_clear_tick(&mut self, f: i32) {
+        if f >= 1 {
+            let p = f - 1;
+            for i in (3 * (20 - p)).max(0)..(3 * (21 - p)).max(0) {
+                if let Some(t) = self.tile_state.get_mut(i as usize) {
+                    *t = 4;
+                    self.tile_fall_timer[i as usize] = 0;
+                }
+            }
+        }
+        for t in &mut self.tile_fall_timer {
+            if *t < 8 {
+                *t += 1;
+            }
+        }
+    }
+
+    /// Frame 20 of a non-boss clear (`0x192ca`): every tile is revealed.
+    pub fn stage_clear_reveal_all(&mut self) {
+        self.tile_state = [4; 70];
+        self.tile_fall_timer = [0; 70];
+    }
+
+    /// Non-boss stage clear frame `f` (0..19, `0x0f23a`): the puzzle picture with its pieces
+    /// falling away, the HP gauge and score sliding off the top, and a row of ten sparkling
+    /// Tuneys (`CROWD_TABLE[16]`, sparkles `[17 + f % 5]`) rising 15 px a frame, each with a
+    /// see-through copy 10 px right and 20 px lower.
+    pub fn render_stage_clear(&self, r: &mut Renderer, assets: &mut AssetBank, f: i32) {
+        let s = self.chart.song.index;
+        let bg_idx = (s - s / 3) % assets.level_bgs.len().max(1);
+        if let Some(&va) = assets.level_bgs.get(bg_idx) {
+            if let Some(spr) = assets.sprite(va) {
+                r.draw_sprite(spr, 0, 0);
+            }
+        }
+        self.render_puzzle_overlay(r, assets);
+        self.render_hp_bar_offset(r, assets, -4 * f);
+        self.render_score_digits_at(r, assets, 30 - 4 * f);
+
+        let tuney = assets.crowd_26.get(16).copied();
+        let spark = assets.crowd_26.get(17 + (f.max(0) % 5) as usize).copied();
+        let y = SCREEN_HEIGHT as i32 - 15 * f;
+        for i in 0..10 {
+            let x = 25 * i;
+            for (va, blend) in [
+                (spark, BlendMode::Src50Dst50),
+                (tuney, BlendMode::Src75Dst25),
+            ] {
+                if let Some(spr) = va.and_then(|v| assets.sprite(v)) {
+                    r.draw_image_ex(spr, x + 10, y + 10, 0, blend, false);
+                }
+            }
+            for va in [spark, tuney] {
+                if let Some(spr) = va.and_then(|v| assets.sprite(v)) {
+                    r.draw_sprite(spr, x, y - 10);
+                }
+            }
+        }
+    }
+
     fn render_background(&self, r: &mut Renderer, assets: &mut AssetBank) {
         if self.mode == PlayMode::DjMode {
-            // Exact DJ Mode background (`0x0ebea`)
+            // Exact DJ Mode background (`0x0ebea`). A Bonus Scratch (stage state 4) shows only the
+            // tiled BG (`0x0ebf4`), and DJ mode never draws the stage fans (`0x0fb6a` skips `0x0fac6`).
+            if self.stage_state == 4 {
+                self.render_tiled_bg(r, assets, 1);
+                return;
+            }
             self.render_tiled_bg(r, assets, if self.stage_state == 2 { 2 } else { 0 });
             let line_col = r.pack_rgb(14, 143, 191);
             let judge_y = (37 * SCREEN_HEIGHT as i32) / 100; // 148
@@ -1813,16 +1892,18 @@ impl GameplaySession {
             } else {
                 r.fill_rect(0, judge_y - 2, SCREEN_WIDTH as i32, 5, line_col);
             }
-            self.render_stage_fans(r, assets);
             return;
         }
 
         if self.is_boss_stage() {
-            // Boss Stage BG (`0x0fb80..0x0fbda`)
-            let flashed = if self.stage_state == 4 {
+            // Boss Stage BG (`0x0fb80..0x0fbda`). During a Bonus Scratch (stage state 4) the
+            // original takes the normal-stage path (`0x0fb8a`): tiled BG and the fans, no boss.
+            if self.stage_state == 4 {
                 self.render_tiled_bg(r, assets, 1);
-                false
-            } else if self.stage_state == 2 {
+                self.render_stage_fans(r, assets);
+                return;
+            }
+            let flashed = if self.stage_state == 2 {
                 // During Fever on boss stage, State 1 white flash still triggers!
                 if self.boss.n_state == 1 && (self.boss.frame_cnt & 1) == 0 {
                     let white = r.pack_rgb(255, 255, 255);

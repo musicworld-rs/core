@@ -64,6 +64,9 @@ pub mod addr {
     pub const MENU_HEADER_CRAZY: u32 = 0x0165_01A0;
     pub const MENU_HEADER_STORY: u32 = 0x0165_1954;
 
+    /// Menu button sprites (`0x19a22`): 5 button types x 8 frames. Type 1 long pill, 2 medium pill,
+    /// 3 short pill, 4 bubble, 5 back button. Frames 0..=3 are the entry steps 1..=4 (dot, overshoot,
+    /// undershoot, final), 4 the exit shrink, 5..=7 the pressed button's orange pop, shrink and dot.
     pub const BTN_BG_TABLE: u32 = 0x0169_A9A4; // 40 ptrs (5 styles x 8 anim frames)
     pub const MENU_PILL_ANIM: [u32; 4] = [0x0168_369C, 0x0168_382E, 0x0168_5372, 0x0168_679F];
     pub const MENU_MAIN_LABELS: [u32; 6] = [
@@ -74,6 +77,27 @@ pub mod addr {
         0x0163_0833, // High Score
         0x0163_0FC4, // Exit
     ];
+    /// Pressed-label variants (larger, bolder), the second half of each label table
+    /// (`0x0163_38F0`: 6 normal + 6 pressed).
+    pub const MENU_MAIN_LABELS_PRESSED: [u32; 6] = [
+        0x0163_1227,
+        0x0163_1646,
+        0x0163_1C93,
+        0x0163_24D4,
+        0x0163_2C5A,
+        0x0163_35FE,
+    ];
+    /// `0x0163_69F0`: Story / FreePlay / DJ / Crazy labels, then their pressed variants.
+    pub const MODE_LABELS_PRESSED: [u32; 4] = [0x0163_4F18, 0x0163_5589, 0x0163_5E67, 0x0163_6323];
+    /// `0x0163_D8F0`: Easy / Normal / Hard labels, then their pressed variants.
+    pub const DIFF_LABELS_PRESSED: [u32; 3] = [0x0163_CB2F, 0x0163_CFBD, 0x0163_D538];
+    /// `0x0167_99A0`: New Game / Continue / Restart / Main Menu, then their pressed variants.
+    pub const LABEL_NEW_GAME_PRESSED: u32 = 0x0167_7DC3;
+    pub const LABEL_CONTINUE_PRESSED: u32 = 0x0167_8616;
+    pub const LABEL_RESTART_PRESSED: u32 = 0x0167_8C54;
+    pub const LABEL_MAIN_MENU_PRESSED: u32 = 0x0167_9224;
+    /// `0x0169_C3D4[9]`: the back button's pressed arrow.
+    pub const BACK_ARROW_PRESSED: u32 = 0x0169_B471;
     pub const BACK_BTN_ANIM: [u32; 4] = [0x0169_8EE5, 0x0169_9068, 0x0169_9689, 0x0169_995F];
     pub const BIG_CIRCLE_BTN: u32 = 0x0169_2E25;
     pub const BACK_ARROW: u32 = 0x0169_AAFB;
@@ -119,6 +143,10 @@ pub mod addr {
     pub const UI_TEXT_NO: u32 = 0x0164_0C19;
     pub const UI_TEXT_RETRY: u32 = 0x0164_0F3F;
     pub const UI_TEXT_EXIT: u32 = 0x0164_2B98;
+    /// Pressed variants: the second half of the button label table at `0x0164_6B00` (8 + 8).
+    pub const UI_TEXT_NEXT_PRESSED: u32 = 0x0164_3040;
+    pub const UI_TEXT_RETRY_PRESSED: u32 = 0x0164_4097;
+    pub const UI_TEXT_EXIT_PRESSED: u32 = 0x0164_64ED;
     // Game Over narrow glossy pill (110x38, anchor 55,19) used for YES / NO.
     pub const GAMEOVER_PILL: u32 = 0x0168_CD93;
 
@@ -200,6 +228,16 @@ pub mod addr {
     pub const CUTSCENE_BAND_FLUTE: u32 = 0x0140_A4E8;
     pub const SKIP_LABEL: u32 = 0x0164_2DFE;
     pub const INTRO_COMIC_TABLE: u32 = 0x0140_8A7C; // 9 panels
+    /// Intro stage sprites (`0x12aea`): sky, sun, sparkle, stage, fountain, 2 jets, -, -,
+    /// conductor frames 9..=12, purple clouds, lightning, Prince Shutter's face, -, gradient line.
+    pub const INTRO_SCENE_TABLE: u32 = 0x013E_47D4;
+    /// Orchestra member frame tables by instrument type 1..=4 (`0x11d3a`): frames 0..=3 play,
+    /// 4..=7 are overlays on frame (n - 4), 8 is the shocked face over frame 0.
+    pub const INTRO_BAND_TABLES: [u32; 4] = [0x0140_A4C4, 0x0140_C390, 0x0140_DD80, 0x0141_0BB0];
+    /// Electric burst frames; the intro beam uses entries 3 and 4 (`0x12fd0`).
+    pub const ELECTRIC_BURST_TABLE: u32 = 0x015F_0AEC;
+    pub const SKIP_LABEL_PRESSED: u32 = 0x0164_67E7;
+    pub const START_LABEL_PRESSED: u32 = 0x0164_483E;
     pub const BOSS_COMIC_MASTER_TABLE: u32 = 0x013A_844C; // 17 panels (5 + 4 + 4 + 4)
     pub const ABOUT_TABLE: u32 = 0x011F_D908; // 6 credit sprites
 
@@ -343,6 +381,9 @@ pub struct AssetBank {
     pub juke_ctrls: Vec<u32>,
     pub about_sprites: Vec<u32>,
     pub intro_comic: Vec<u32>,
+    pub intro_scene: Vec<u32>,
+    pub intro_band: [Vec<u32>; 4],
+    pub electric_burst: Vec<u32>,
     pub boss_comic_all: Vec<u32>,
     pub sparkle_frames: Vec<u32>,
     pub gold_sparkle_frames: Vec<u32>,
@@ -443,7 +484,10 @@ impl AssetBank {
             juke_ctrls: read_tbl(addr::JUKE_CTRL_TABLE, 4),
             about_sprites: read_tbl(addr::ABOUT_TABLE, 6),
             intro_comic: read_tbl(addr::INTRO_COMIC_TABLE, 9),
-            boss_comic_all: read_tbl(addr::BOSS_COMIC_MASTER_TABLE, 17),
+            intro_scene: read_tbl(addr::INTRO_SCENE_TABLE, 18),
+            intro_band: addr::INTRO_BAND_TABLES.map(|t| read_tbl(t, 9)),
+            electric_burst: read_tbl(addr::ELECTRIC_BURST_TABLE, 5),
+            boss_comic_all: read_tbl(addr::BOSS_COMIC_MASTER_TABLE, 18),
             sparkle_frames: read_tbl(addr::SPARKLE_TABLE, 8),
             gold_sparkle_frames: read_tbl(addr::GOLD_SPARKLE_TABLE, 5),
             tuney_flight_frames: read_tbl(addr::TUNEY_FLIGHT_TABLE, 45),
