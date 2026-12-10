@@ -1,0 +1,8 @@
+[package]
+name = "mw-jbs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Runs the GS290's own MIDI synth from your firmware: phone-exact music and a SoundFont of its instrument bank"
+
+[dependencies]

@@ -145,3 +145,54 @@ impl MusicWorldWeb {
         }
     }
 }
+
+/// Result of importing a phone firmware package in the browser.
+#[wasm_bindgen]
+pub struct FirmwareImport {
+    ready: bool,
+    report: String,
+    pxo: Vec<u8>,
+}
+
+#[wasm_bindgen]
+impl FirmwareImport {
+    /// True if the game was extracted and passed validation.
+    #[wasm_bindgen(getter)]
+    pub fn ready(&self) -> bool {
+        self.ready
+    }
+
+    /// Staged report (model, versions, PASS/WARN/FAIL per stage) for display or a GitHub issue.
+    #[wasm_bindgen(getter)]
+    pub fn report(&self) -> String {
+        self.report.clone()
+    }
+
+    /// The extracted `MusicWorld.pxo` (empty if not ready).
+    pub fn pxo(&self) -> Vec<u8> {
+        self.pxo.clone()
+    }
+}
+
+/// Import Music World from the files of a phone firmware package (e.g. `MPEH.fls` and the CUST
+/// `.dfat`), given as an array of `Uint8Array`s. Files are recognised by content. Music is not
+/// rendered here (the phone synth is too slow to run in a browser tab); use FLAC or a SoundFont.
+#[wasm_bindgen]
+pub fn import_firmware(files: js_sys::Array) -> FirmwareImport {
+    let bufs: Vec<Vec<u8>> = files
+        .iter()
+        .map(|v| js_sys::Uint8Array::new(&v).to_vec())
+        .collect();
+    let refs: Vec<(&str, &[u8])> = bufs.iter().map(|b| ("", b.as_slice())).collect();
+    let mut imp = mw_firmware::import(&refs);
+    imp.push(
+        mw_firmware::STAGE_MUSIC,
+        mw_firmware::Status::Skipped,
+        "not available in the browser; use FLAC recordings or a SoundFont",
+    );
+    FirmwareImport {
+        ready: imp.game_ready(),
+        report: imp.report(),
+        pxo: imp.pxo.take().unwrap_or_default(),
+    }
+}

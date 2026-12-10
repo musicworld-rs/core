@@ -402,19 +402,19 @@ impl AssetBank {
 
         let read_tbl = |base: u32, count: usize| -> Vec<u32> {
             (0..count)
-                .filter_map(|i| pxo.read_u32(base + (i as u32) * 4).ok())
+                .filter_map(|i| pxo.read_ptr(base + (i as u32) * 4).ok())
                 .collect()
         };
 
         let mut score_digits = [0u32; 10];
         for i in 0..10u32 {
-            if let Ok(p) = pxo.read_u32(addr::SCORE_DIGIT_TABLE + i * 4) {
+            if let Ok(p) = pxo.read_ptr(addr::SCORE_DIGIT_TABLE + i * 4) {
                 score_digits[i as usize] = p;
             }
         }
         let mut combo_digits = [0u32; 11];
         for i in 0..11u32 {
-            if let Ok(p) = pxo.read_u32(addr::COMBO_DIGIT_TABLE + i * 4) {
+            if let Ok(p) = pxo.read_ptr(addr::COMBO_DIGIT_TABLE + i * 4) {
                 combo_digits[i as usize] = p;
             }
         }

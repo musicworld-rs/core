@@ -2,9 +2,11 @@
 //!
 //! Bring your own compressed `MusicWorld.pxo` or `uncompressed.pxo` (and optionally
 //! hardware-recorded `.flac` tracks via `--music-dir` or a General MIDI `.sf2` soundfont
-//! via `--sf2`) by passing CLI flags or placing them in standard relative directories.
+//! via `--sf2`) by passing CLI flags or placing them in standard relative directories, or
+//! import everything from your own phone firmware package with `--firmware <folder>`.
 
 mod audio_backend;
+mod firmware;
 
 use audio_backend::AudioBackend;
 use mw_core::{GameState, MusicWorldGame, Renderer, TouchAction, SCREEN_HEIGHT, SCREEN_WIDTH};
@@ -58,6 +60,8 @@ fn parse_args() -> CliConfig {
     let mut midi_only = false;
     let mut scale: usize = 2;
     let mut unlock_all = false;
+    let mut firmware: Option<PathBuf> = None;
+    let mut firmware_sf2 = false;
 
     let mut i = 1;
     while i < args.len() {
@@ -88,7 +92,31 @@ fn parse_args() -> CliConfig {
                 unlock_all = true;
                 i += 1;
             }
+            "--firmware" if i + 1 < args.len() => {
+                firmware = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--firmware-sf2" => {
+                firmware_sf2 = true;
+                i += 1;
+            }
             _ => i += 1,
+        }
+    }
+
+    if let Some(dir) = firmware {
+        match firmware::prepare(&dir, firmware_sf2, !midi_only) {
+            Ok(fw) => {
+                pxo = pxo.or(Some(fw.pxo));
+                if !midi_only {
+                    music_dir = music_dir.or(fw.music_dir);
+                }
+                sf2 = sf2.or(fw.sf2);
+            }
+            Err(e) => {
+                eprintln!("Firmware import failed: {e}");
+                std::process::exit(1);
+            }
         }
     }
 
@@ -107,6 +135,7 @@ fn parse_args() -> CliConfig {
         eprintln!("Music World (Rust Rewrite) requires your own `MusicWorld.pxo` or `uncompressed.pxo` file.");
         eprintln!("Usage:");
         eprintln!("  mw-app --pxo <path/to/MusicWorld.pxo> [--music-dir <path/to/FLAC>] [--sf2 <path/to/soundfont.sf2>] [--midi-only] [--scale 1..4] [--unlock-all]");
+        eprintln!("  mw-app --firmware <folder with your phone's MPEH.fls and CUST .dfat> [--firmware-sf2]");
         std::process::exit(1);
     };
 

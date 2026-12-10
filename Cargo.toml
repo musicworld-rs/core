@@ -2,6 +2,8 @@
 resolver = "2"
 members = [
     "crates/mw-pxo",
+    "crates/mw-firmware",
+    "crates/mw-jbs",
     "crates/mw-core",
     "crates/mw-app",
     "crates/mw-web",
