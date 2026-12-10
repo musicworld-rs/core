@@ -72,6 +72,12 @@ fn candidate_recorded_names(track: MidiTrack) -> &'static [&'static str] {
     }
 }
 
+/// File name used for a phone-exact render of `track` (the recorded-track name, as `.wav`).
+pub fn recorded_wav_name(track: MidiTrack) -> String {
+    let n = candidate_recorded_names(track)[0];
+    format!("{}.wav", n.rsplit_once('.').map_or(n, |(base, _)| base))
+}
+
 fn scan_recorded_tracks(
     music_dir: Option<&Path>,
     sounds_dir: Option<&Path>,
@@ -89,6 +95,11 @@ fn scan_recorded_tracks(
                     found.insert(track, p);
                     break 'search;
                 }
+            }
+            let p = dir.join(recorded_wav_name(track));
+            if p.is_file() {
+                found.insert(track, p);
+                break 'search;
             }
         }
     }

@@ -3,8 +3,10 @@
 //! This crate contains zero copyrighted assets: users provide their own
 //! `MusicWorld.pxo` or `uncompressed.pxo` (and optionally `LG GS290 Soundfont.sf2`) at runtime.
 
+mod anchors;
 pub mod audio;
 pub mod decompress;
+pub mod reloc;
 pub mod songs;
 pub mod sprite;
 
@@ -58,6 +60,8 @@ pub struct PxoFile {
     pub ro: Vec<u8>,
     /// Initialized read-write segment (all sprites, tables, palettes) mapped at `header.rw_base`.
     pub rw: Vec<u8>,
+    /// Translation from reference-build addresses (all constants) to this build.
+    pub reloc: reloc::Reloc,
 }
 
 impl PxoFile {
@@ -110,12 +114,19 @@ impl PxoFile {
 
         let ro = img[..ro_size].to_vec();
         let rw = img[ro_size..ro_size + rw_size].to_vec();
-        Ok(Self { header, ro, rw })
+        let reloc = reloc::Reloc::build(&ro, &rw, header.rw_base, header.zi_end);
+        Ok(Self {
+            header,
+            ro,
+            rw,
+            reloc,
+        })
     }
 
     /// Borrow a contiguous byte slice starting at virtual address `vaddr`.
+    /// Bytes at a reference-build address (translated to this build).
     pub fn slice(&self, vaddr: u32, len: usize) -> Result<&[u8]> {
-        let va = vaddr as usize;
+        let va = self.reloc.map(vaddr) as usize;
         if va < self.ro.len() && va + len <= self.ro.len() {
             return Ok(&self.ro[va..va + len]);
         }
@@ -130,8 +141,9 @@ impl PxoFile {
     }
 
     /// Borrow all remaining bytes in the segment starting at `vaddr`.
+    /// Bytes from a reference-build address (translated to this build) to the end of its segment.
     pub fn slice_from(&self, vaddr: u32) -> Result<&[u8]> {
-        let va = vaddr as usize;
+        let va = self.reloc.map(vaddr) as usize;
         if va < self.ro.len() {
             return Ok(&self.ro[va..]);
         }
@@ -157,6 +169,12 @@ impl PxoFile {
     pub fn read_u32(&self, vaddr: u32) -> Result<u32> {
         let b = self.slice(vaddr, 4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+    }
+
+    /// Read a pointer stored in the file, returned as a reference-build address so it can be
+    /// passed back to [`Self::slice`] or used alongside the constants.
+    pub fn read_ptr(&self, vaddr: u32) -> Result<u32> {
+        Ok(self.reloc.unmap(self.read_u32(vaddr)?))
     }
 
     pub fn read_i32(&self, vaddr: u32) -> Result<i32> {

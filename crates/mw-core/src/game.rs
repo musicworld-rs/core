@@ -1523,7 +1523,7 @@ impl MusicWorldGame {
         let spr_va = self
             .assets
             .pxo()
-            .read_u32(ptr_va)
+            .read_ptr(ptr_va)
             .unwrap_or(addr::SPLASH_COM2US);
         self.draw_vaddr(r, spr_va, HALF_W, HALF_H);
     }

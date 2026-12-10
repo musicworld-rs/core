@@ -4,12 +4,14 @@ Instructions and invariants for AI coding agents working on **musicworld-rs**.
 
 ## Project Overview
 
-`musicworld-rs` is a clean-room 1:1 Rust rewrite of **Music World** (Com2uS, 2007, pre-installed on the LG Cookie / Cookie Fresh GS290). The Cargo workspace has four crates:
+`musicworld-rs` is a clean-room 1:1 Rust rewrite of **Music World** (Com2uS, 2007, pre-installed on the LG Cookie / Cookie Fresh GS290). The Cargo workspace has six crates:
 
 - `crates/mw-pxo` — `PXO4` loader, 8 KB paged LZ77 decompressor, sprite/MIDI/WAV/chart parsers (no OS deps)
 - `crates/mw-core` — game state machine, `240×400` RGB565 renderer, 65-slot gameplay engine, 4 bosses, save format (no OS deps)
 - `crates/mw-app` — desktop frontend (`winit`, `softbuffer`, `cpal`, `claxon`, `rustysynth`, `hound`)
 - `crates/mw-web` — WebAssembly browser frontend (`wasm-bindgen`, `web-sys`)
+- `crates/mw-firmware` — firmware import (FLS + FAT readers, staged report); no OS deps
+- `crates/mw-jbs` — the phone's own synth on an ARM interpreter (phone-exact music, SoundFont); no OS deps
 
 ## Hard Rules
 
@@ -21,7 +23,9 @@ Instructions and invariants for AI coding agents working on **musicworld-rs**.
    - Large-header sprite anchors use `if raw > 0x8000 { raw - 65535 }` (matching `[0x4a84]`).
    - HP gauge uses the exact 25-slot LUT (`hp_bars_9[8]` is the 20 px step-down bar at slot 14).
 4. **Keep `mw-pxo` and `mw-core` Platform-Agnostic:** Never add desktop-only (`winit`, `cpal`, filesystem assumptions) or WASM-only (`web-sys`) dependencies to `mw-pxo` or `mw-core`.
-5. **No Warnings:** All crates must compile cleanly with zero warnings under both `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`.
+5. **Addresses are reference-build addresses:** Constants in `mw-pxo`/`mw-core` stay in the reference build's address space. Read pointers out of the file with `PxoFile::read_ptr` (never `read_u32`), so they map correctly on other builds. After adding an address constant, regenerate `crates/mw-pxo/src/anchors.rs` with `cargo run -p mw-pxo --example gen_anchors -- path/to/uncompressed.pxo`.
+6. **Firmware privacy:** `mw-firmware` must only read `/LGAPP/Pxo/` and version strings from a disk image, and reports must never contain game, firmware or personal data.
+7. **No Warnings:** All crates must compile cleanly with zero warnings under both `cargo test --workspace` and `cargo clippy --workspace --all-targets -- -D warnings`.
 
 ## Verification Commands
 

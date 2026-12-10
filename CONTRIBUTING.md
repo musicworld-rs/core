@@ -31,13 +31,15 @@ All changes go through **Pull Requests** targeting `main`:
 
 - **Gameplay & Boss Parity:** Testing edge cases across all 10 songs, 3 difficulties, Crazy Mode, DJ Mode, and all 4 boss battles.
 - **Audio & Web Frontend:** Adding optional FLAC/WAV drop support to `crates/mw-web`, mobile touch polish, and audio sync testing across platforms.
+- **Firmware Reports From Other Phones:** Try `--firmware` (or the Android import) with firmware from other phones that shipped Music World and open an issue with the report. Never attach the firmware itself. See [Compatibility](docs/COMPATIBILITY.md).
+- **Recognising Other Synth Engines:** Phone-exact music currently needs the GS290's synth engine (matched by hash). Finding the engine by code patterns would extend it to other firmware.
 - **Cross-Platform Testing:** Verifying desktop builds on Linux and macOS (window scaling, HiDPI, `cpal` audio devices).
 - **Documentation & Tests:** Expanding unit tests (must pass without external copyrighted files in CI) and improving docs.
 
 ## Code Style & Guidelines
 
 - Standard `rustfmt` formatting and warning-free `clippy`.
-- Keep `mw-pxo` and `mw-core` free of OS/platform dependencies so both desktop (`mw-app`) and browser (`mw-web`) builds stay in sync.
+- Keep `mw-pxo`, `mw-core`, `mw-firmware` and `mw-jbs` free of OS/platform dependencies so both desktop (`mw-app`) and browser (`mw-web`) builds stay in sync.
 - When changing game mechanics, blitter behavior, or UI coordinates, document the verified binary behavior or test case in your PR description.
 
 ## License

@@ -794,6 +794,8 @@ dependencies = [
  "cpal",
  "hound",
  "mw-core",
+ "mw-firmware",
+ "mw-jbs",
  "mw-pxo",
  "rustysynth",
  "softbuffer",
@@ -806,6 +808,18 @@ version = "0.1.0"
 dependencies = [
  "mw-pxo",
 ]
+
+[[package]]
+name = "mw-firmware"
+version = "0.1.0"
+dependencies = [
+ "mw-jbs",
+ "mw-pxo",
+]
+
+[[package]]
+name = "mw-jbs"
+version = "0.1.0"
 
 [[package]]
 name = "mw-pxo"
@@ -821,6 +835,7 @@ dependencies = [
  "hound",
  "js-sys",
  "mw-core",
+ "mw-firmware",
  "mw-pxo",
  "rustysynth",
  "wasm-bindgen",

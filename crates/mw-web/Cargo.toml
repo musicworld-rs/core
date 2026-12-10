@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 mw-pxo = { path = "../mw-pxo" }
 mw-core = { path = "../mw-core" }
+mw-firmware = { path = "../mw-firmware" }
 wasm-bindgen = "=0.2.100"
 js-sys = "0.3"
 rustysynth = "1.3"

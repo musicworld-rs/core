@@ -15,7 +15,7 @@
 > [!IMPORTANT]
 > **Bring Your Own Files — Zero Copyrighted Assets Included**
 >
-> This repository contains **zero copyrighted assets**. To play, supply your own raw compressed `MusicWorld.pxo` (directly off an LG GS290) or `uncompressed.pxo`, and optionally hardware-recorded `.flac` tracks or a General MIDI SoundFont (e.g. `LG GS290 Soundfont.sf2`) for music.
+> This repository contains **zero copyrighted assets**. To play, supply your own raw compressed `MusicWorld.pxo` (directly off a phone that shipped it, such as the LG GS290, or extracted from its firmware with `--firmware`) or `uncompressed.pxo`, and optionally hardware-recorded `.flac` tracks or a General MIDI SoundFont (e.g. `LG GS290 Soundfont.sf2`) for music.
 >
 > *Independent, unofficial open-source fan preservation project — not affiliated with, endorsed by, or associated with Com2uS or LG Electronics. All original game assets and trademarks belong to their respective owners.*
 
@@ -26,7 +26,8 @@
 | Guide | What's Inside |
 |---|---|
 | [**Website & Web Player**](https://musicworld-rs.github.io/) | Live browser player ([`musicworld-rs.github.io/play`](https://musicworld-rs.github.io/play/)) and downloads hub |
-| [**Getting Started**](docs/GETTING_STARTED.md) | Desktop installation, CLI options, controls, FLAC/SoundFont setup, and WASM guide |
+| [**Getting Started**](docs/GETTING_STARTED.md) | Desktop installation, CLI options, firmware import, controls, FLAC/SoundFont setup, and WASM guide |
+| [**Compatibility**](docs/COMPATIBILITY.md) | Phones and game builds known to work, and how to report yours |
 | [**Architecture**](docs/ARCHITECTURE.md) | Crate layout, `PXO4` format, RGB565 blitter, 65-slot gameplay engine, bosses, and save layout |
 | [**Android App**](https://github.com/musicworld-rs/android) | Native Material 3 Expressive Android client ([**Download latest APK**](https://github.com/musicworld-rs/android/releases/latest)) |
 | [**Contributing**](CONTRIBUTING.md) | Pull request workflow, clean-room asset rules, and open areas for help |
@@ -40,6 +41,8 @@
 | Crate | Purpose |
 |---|---|
 | `crates/mw-pxo` | Pure-Rust `PXO4` / LG PXE binary parser and **built-in 8 KB paged LZ77 decompressor** (byte-for-byte SHA-256 verified against `uncompressed.pxo`). Extracts all sprites, 15 MIDIs, 7 WAV SFX, song BPM/duration metadata, and all 30 beatmaps (10 songs × Easy/Normal/Hard). |
+| `crates/mw-firmware` | **Firmware import**: give it your own phone's firmware package (`MPEH.fls` + CUST `.dfat`) and it identifies the phone, extracts `MusicWorld.pxo`, and checks it in stages (PASS / WARN / FAIL), producing a report for GitHub issues. No OS dependencies. |
+| `crates/mw-jbs` | Runs the phone's **own MIDI synth** from your firmware (the GS290's engine so far) on a small built-in ARM interpreter: **phone-exact music** (bit-identical to the phone) and an optional SoundFont of its instrument bank. |
 | `crates/mw-core` | Pure-Rust game engine and `240×400` RGB565 software renderer with zero OS dependencies — shared across Desktop, WebAssembly, and Android. |
 | `crates/mw-app` | Cross-platform desktop app (`winit`, `softbuffer`, `cpal`, `claxon` optional hardware `.flac` playback, `rustysynth` `.sf2` MIDI fallback, and `hound` in-memory WAV SFX). |
 | `crates/mw-web` | WebAssembly (`wasm32`) browser frontend with HTML5 Canvas, WebAudio (`rustysynth` + `hound`), drag-and-drop file loading, and `localStorage` save persistence. |
@@ -49,6 +52,10 @@
 ## Quick Start (Desktop)
 
 ```bash
+# From your own phone's firmware package (extracts the game + phone-exact music, cached after the first run)
+cargo run --release -p mw-app -- --firmware path/to/firmware-folder
+
+# Or from a MusicWorld.pxo you already have
 cargo run --release -p mw-app -- \
   --pxo path/to/MusicWorld.pxo \
   [--music-dir path/to/FLAC] \
@@ -85,6 +92,8 @@ Both raw compressed `MusicWorld.pxo` and already-decompressed `uncompressed.pxo`
 - [x] Binary-compatible `MusicWorld.txt` (4,096-byte) save persistence + optional `--unlock-all`
 - [x] Optional hardware-recorded `.flac`/`.wav` soundtrack playback with automatic `.sf2` MIDI synthesis fallback
 - [x] WebAssembly (`wasm32`) drag-and-drop browser build (`crates/mw-web`)
+- [x] **Import from your own phone firmware** (`--firmware`): extracts the game and renders **phone-exact music** with the phone's own synth
+- [x] **Build-independent addressing**: other builds of the game (other firmware revisions, possibly other phones) are located by content. See [Compatibility](docs/COMPATIBILITY.md)
 
 > [!NOTE]
 > While gameplay mechanics, physics, and screens are mapped directly from the original binary, some edge-case mechanics or timing quirks may still behave slightly differently from original LG GS290 hardware. If you notice any discrepancy, please [open an issue](https://github.com/musicworld-rs/core/issues)!

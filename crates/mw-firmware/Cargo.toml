@@ -1,0 +1,10 @@
+[package]
+name = "mw-firmware"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Extract Music World from your own LG phone firmware package (no OS dependencies)"
+
+[dependencies]
+mw-pxo = { path = "../mw-pxo" }
+mw-jbs = { path = "../mw-jbs" }
